@@ -1,0 +1,54 @@
+{
+  "outputDir": "./ready-to-upload",
+  "community": "The Blessed Ballers",
+  "voice": "Casual, like a community admin chatting with friends. Everyday Jakarta-style Indonesian, a little English mixed in is fine. Short and to the point.",
+  "captionExamples": [],
+  "bannedPhrases": [
+    "unleash",
+    "epic",
+    "game changer",
+    "tak terlupakan",
+    "momen magis",
+    "luar biasa",
+    "level up",
+    "next level",
+    "siap-siap",
+    "jangan lewatkan"
+  ],
+  "hashtags": "#minisoccer #minsoc #minisoccerjakarta #funfootball #blessedballers",
+  "nextSession": "Sabtu, 19 Des · 18.00 · Bestindo Sports Center",
+  "replaySeconds": 3,
+  "replayLabel": "REPLAY",
+  "endCardTitle": "MAIN BARENG KAMI!",
+  "endCardSubtitle": "Daftar: link di bio",
+  "colors": {
+    "background": "0x0D0C0C",
+    "text": "0xF2F2F2",
+    "red": "0xE54644",
+    "blue": "0x3567A2",
+    "yellow": "0xFFD60A"
+  },
+  "coverKicker": "MATCH HIGHLIGHTS",
+  "coverFooter": "{n} MOMEN · MINI SOCCER JAKARTA",
+  "logo": "./logo.svg",
+  "font": "./fonts/BarlowCondensed-ExtraBold.ttf",
+  "fontSecondary": "./fonts/BarlowCondensed-SemiBold.ttf",
+  "fontFamily": "Barlow Condensed",
+  "deepseekPrices": {
+    "source": "https://api-docs.deepseek.com/quick_start/pricing",
+    "checked": "2026-12-16",
+    "note": "USD per 1M tokens at peak price; off-peak is half (handled by edit.mjs)",
+    "models": {
+      "deepseek-flash": {
+        "inputHit": 0.006,
+        "inputMiss": 0.3,
+        "output": 1.2
+      },
+      "deepseek-v4-pro": {
+        "inputHit": 0.044,
+        "inputMiss": 1.32,
+        "output": 3.96
+      }
+    }
+  }
+}
