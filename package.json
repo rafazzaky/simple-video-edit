@@ -1,0 +1,12 @@
+{
+  "name": "blessed-ballers-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node edit.mjs",
+    "test": "node edit.mjs --test"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

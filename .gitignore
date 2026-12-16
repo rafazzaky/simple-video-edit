@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Rendered videos, captions and covers
+ready-to-upload/
+
+# Old local input folder (no longer used)
+inbox/
+
+# Local Claude Code settings and personal MCP config
+.claude/
+.mcp.json
+
+# Secrets, in case one is ever saved to a file
+.env
+.env.*
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+*.log
