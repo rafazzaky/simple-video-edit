@@ -19,9 +19,8 @@ You give it a Drive folder link, answer a few questions, and get:
 3. Cuts every clip around its key moment. Better moments get more time; the total matches the length you asked for.
 4. Edits the video with ffmpeg:
    - full vertical crop and punchier colors
-   - hook text with a red accent bar over the first 3 seconds (glowing in its own color, not a black outline, when it needs to stand out from the footage)
+   - hook text over the first 3 seconds (glowing in its own color, not a black outline, when it needs to stand out from the footage)
    - short white flash on every cut
-   - one slow-mo replay (with zoom and a "REPLAY" tag) for the best moment
    - optionally, a brief clip or two "goes anime" (AnimeGANv2) for a second or so before the cut
    - community logo in the corner
    - optional bottom-center text block (your own lines, Off-White-poster style: Inter, uppercase, curly quotes), visible through the whole video body
@@ -74,7 +73,7 @@ The community logo is `logo.svg` in the repo root. To use another logo, replace 
 npm test
 ```
 It renders two short videos from synthetic clips and checks size, length, audio, frame rate,
-the replay rules and the cover. Every line should end with ✓. Budget real time for it: the
+and the cover. Every line should end with ✓. Budget real time for it: the
 "text behind the player" video intro (section 3b in the visual guideline) cuts the player out
 frame by frame, which alone can take ~10 minutes per rendered video — normal, not stuck. Set
 `"cutoutEffect": false` in `config.json` first if you just want a quick sanity check.
@@ -190,16 +189,14 @@ Everything you're likely to change is in [config.json](config.json):
 | `bannedPhrases` | Words the AI must never use |
 | `hashtags` | Added under every caption |
 | `nextSession` | Next match schedule, mentioned in caption 3 only (not on the end card). Leave empty (`""`) to hide it |
-| `endCardTitle`, `endCardSubtitle`, `replayLabel` | Fixed text in the video. `endCardSubtitle` is the end card's join CTA (e.g. "Mau main mini soccer bareng? Silakan WA ke nomor yang ada di bio") — kept general, not a specific schedule, so it doesn't go stale |
+| `endCardTitle`, `endCardSubtitle` | Fixed text in the video. `endCardSubtitle` is the end card's join CTA (e.g. "Mau main mini soccer bareng? Silakan WA ke nomor yang ada di bio") — kept general, not a specific schedule, so it doesn't go stale; wraps across lines by itself if it's long |
 | `coverKicker`, `coverFooter` | Small text on the cover; `{n}` becomes the number of clips |
 | `coverSchedule` | Optional venue/date block on the cover, cafe-post style, see below. `\n`-separated, empty (`""`) to hide |
 | `toonPosition` | Where in the timeline (0–1, fraction of total length) the "goes anime" beat should land; the nearest eligible clip to that point is picked, not a random one |
-| `replaySeconds` | Maximum replay length before slow-mo |
 | `colors` | `background`, `text`, `red`, `blue`, `yellow` as ffmpeg hex (`0xE54644`) |
 | `logo` | Logo file (SVG or PNG) |
 | `font`, `fontSecondary`, `fontFamily` | Bold and secondary font files and their family name |
 | `fontDisplay`, `fontDisplayFamily` | Poster font for the "text behind the player" title, see below |
-| `fontJersey`, `fontJerseyFamily` | Font for the REPLAY tag, styled after European club jersey numbers |
 | `fontEndCard`, `fontEndCardFamily` | Font for the end card and the cover's schedule block (Designer by default — free for personal use, see License notes) |
 | `fontBottomText`, `fontBottomTextFamily` | Font for the optional bottom-center text block (Inter by default), kept distinct from the end-card font |
 | `footageLook` | `"vivid"` (bright/punchy) or `"cinematic"` (football-aesthetic-edit grade, default) |
@@ -215,7 +212,9 @@ background-removal model (`@imgly/background-removal-node` — no API key, no pe
 the first run downloads a model and every run is a bit slower) and puts the title behind them
 instead of over them:
 
-- **Cover:** always attempted; one model run on the chosen cover frame.
+- **Cover:** always attempted; one model run on the chosen cover frame. The backdrop behind the
+  cutout is the same frame, horizontally motion-blurred, plus a film-grain pass over the whole
+  image — referenced from the community's own match-poster designs.
 - **Video opening:** the first ~3 seconds of the hook clip are cut out frame by frame — noticeably
   slower to render (a model run per frame) — so the player appears to move in front of the hook
   text instead of the text sitting over plain footage. The backdrop is darkened but not blurred,
@@ -230,9 +229,9 @@ reference this was modeled on are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md) 
 ### "Goes anime" effect
 
 When `toonEffect` is on (default), the last `toonDuration` seconds (default 1.2s) of
-`toonCount` (default 1) body clips — never the hook, never the clip with the replay — are
-stylized frame by frame with AnimeGANv2 before the cut to the next clip. Runs at half
-resolution for speed, upscaled back. Falls back to the plain clip on any failure.
+`toonCount` (default 1) body clips — never the hook — are stylized frame by frame with
+AnimeGANv2 before the cut to the next clip. Runs at half resolution for speed, upscaled back.
+Falls back to the plain clip on any failure.
 
 **License note:** `models/AnimeGANv2_Hayao.onnx` is **non-commercial use only** — see
 [models/AnimeGANv2-LICENSE.txt](models/AnimeGANv2-LICENSE.txt). Fine for this community's
@@ -248,7 +247,7 @@ edit.mjs              the editor (single file)
 config.json           settings
 VISUAL-GUIDELINE.md   style guide for the video and cover, plus how to research design trends
 logo.svg              community logo
-fonts/                Barlow Condensed + Archivo Black + Russo One + Inter (SIL Open Font License, see fonts/OFL*.txt)
+fonts/                Barlow Condensed + Archivo Black + Inter (SIL Open Font License, see fonts/OFL*.txt)
                       + Designer (personal-use license, see fonts/LICENSE-Designer.txt)
 models/               AnimeGANv2_Hayao.onnx for the "goes anime" effect (non-commercial license, see models/AnimeGANv2-LICENSE.txt)
 ready-to-upload/      results (not committed)
@@ -275,5 +274,5 @@ ready-to-upload/      results (not committed)
 
 ## License notes
 
-- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt); Archivo Black, © The Archivo Black Project Authors, [SIL Open Font License 1.1](fonts/OFL-ArchivoBlack.txt); Russo One, © Jovanny Lemonad, [SIL Open Font License 1.1](fonts/OFL-RussoOne.txt); Inter, © The Inter Project Authors, [SIL Open Font License 1.1](fonts/OFL-Inter.txt); Designer, **free for personal use only** (not clearly cleared for commercial use), see [fonts/LICENSE-Designer.txt](fonts/LICENSE-Designer.txt) — fine for this community's unmonetized Reels, contact the author for a commercial license before reusing elsewhere.
+- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt); Archivo Black, © The Archivo Black Project Authors, [SIL Open Font License 1.1](fonts/OFL-ArchivoBlack.txt); Inter, © The Inter Project Authors, [SIL Open Font License 1.1](fonts/OFL-Inter.txt); Designer, **free for personal use only** (not clearly cleared for commercial use), see [fonts/LICENSE-Designer.txt](fonts/LICENSE-Designer.txt) — fine for this community's unmonetized Reels, contact the author for a commercial license before reusing elsewhere.
 - Logo: © The Blessed Ballers. Not for reuse outside the community.

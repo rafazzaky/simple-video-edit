@@ -43,22 +43,14 @@ The clubs use condensed, heavy, all-caps sans-serif type on screen and on shirts
 | Secondary text (small lines) | Barlow Condensed SemiBold | Downloaded: `fonts/BarlowCondensed-SemiBold.ttf` |
 | Alternatives with the same feel | Bebas Neue, Oswald, Anton | All OFL, from Google Fonts |
 | "Text behind the player" poster title (section 3b, section 4) | **Archivo Black** | Used by the editor: `fonts/ArchivoBlack-Regular.ttf` |
-| REPLAY tag | **Russo One** | Used by the editor: `fonts/RussoOne-Regular.ttf` |
 | End card title/subtitle, cover schedule block | **Designer** (dafont, "free for personal use" license — see `fonts/LICENSE-Designer.txt`; fine for this community's unmonetized Reels, not clearly cleared for commercial use) | Used by the editor: `fonts/Designer.otf` |
 | Bottom-center text block (optional, visible through the video body — section 4) | **Inter** (static Bold, instanced from the variable font with `fonttools`), uppercase with curly quotes, styled after streetwear/cafe posters | Used by the editor: `fonts/Inter-Bold.ttf` |
 
 To change the font, put the `.ttf` in `fonts/` and update `"font"` in `config.json`. The poster
-title font is separate: `"fontDisplay"` / `"fontDisplayFamily"`; the REPLAY tag's is
-`"fontJersey"` / `"fontJerseyFamily"`; the end card/cover-schedule's is `"fontEndCard"` /
-`"fontEndCardFamily"`; the bottom-text block's is `"fontBottomText"` / `"fontBottomTextFamily"`
-— kept deliberately different from the end-card font so the two don't visually compete.
-
-**Why Russo One for the REPLAY tag:** European club jersey numbers are bold, rounded, geometric
-sans — a look free alternatives rarely nail, since most condensed display fonts (Barlow
-Condensed included) are built for *words*, not single bold digits. Russo One was picked over two
-other OFL candidates (Francois One: scoreboard/vintage; Saira Stencil One: stencil-cut) by
-rendering all three in the project's own colors and comparing side by side — closest to the
-rounded, solid numerals clubs actually wear.
+title font is separate: `"fontDisplay"` / `"fontDisplayFamily"`; the end card/cover-schedule's is
+`"fontEndCard"` / `"fontEndCardFamily"`; the bottom-text block's is `"fontBottomText"` /
+`"fontBottomTextFamily"` — kept deliberately different from the end-card font so the two don't
+visually compete.
 
 ### Colors
 Colors themselves can't be copyrighted, but exact brand codes next to football imagery can make
@@ -69,9 +61,9 @@ same family, plus one highlight inspired by the references:
 | --- | --- | --- |
 | Base, end card | Black `#0D0C0C` | Chelsea's dark cinematic covers; our logo outline |
 | Main text | White `#F2F2F2` | All three |
-| Accent 1 (hook bar) | Red `#E54644` | Barcelona's blue-and-garnet pairing; our logo |
+| Accent 1 (cover kicker rule) | Red `#E54644` | Barcelona's blue-and-garnet pairing; our logo |
 | Accent 2 (end card bar) | Blue `#3567A2` | Barcelona and Chelsea blue; our logo |
-| Highlight (REPLAY tag) | Signal yellow `#FFD60A` | Dortmund's yellow and black (not their exact brand code) |
+| Highlight (hook text over bright/dark footage, cover kicker) | Signal yellow `#FFD60A` | Dortmund's yellow and black (not their exact brand code) |
 
 **Footage grade**, set by `"footageLook"` in `config.json`:
 
@@ -110,9 +102,9 @@ on it for legibility.
 
 ### 3c. Toon effect (AnimeGANv2)
 A brief "goes anime" beat: the last `"toonDuration"` seconds (default 1.2s) of `"toonCount"`
-(default 1) body clips — never the hook, never the clip carrying the replay — are stylized
-frame by frame with AnimeGANv2 (Hayao/Ghibli style) before the cut to the next clip. See
-`toonFrame()` / `prepareToon()` in `edit.mjs`.
+(default 1) body clips — never the hook — are stylized frame by frame with AnimeGANv2
+(Hayao/Ghibli style) before the cut to the next clip. See `toonFrame()` / `prepareToon()` in
+`edit.mjs`.
 
 > **License:** `models/AnimeGANv2_Hayao.onnx` is licensed for **non-commercial use only** (the
 > Hugging Face listing's `license:apache-2.0` tag is wrong — the model card's actual terms say
@@ -148,7 +140,7 @@ failure, same contract as the cutout effect.
 ### Typography
 - One condensed bold font, all caps for on-video text.
 - Hook: 2–6 words, max 2 lines of 14 characters, large (120 px ≈ 6% of screen height).
-- No black boxes behind text: a thin outline plus soft shadow keeps it readable; a short red bar sits above the hook.
+- No black boxes, outlines or bars behind/around text — see the glow bullet below for how it stays readable instead.
 - **A true soft glow, not a black outline, wherever the text's own color is already doing the
   work of standing out from the scene** (the hook/poster text, the cover title): a black outline
   reads against anything by brute contrast but looks flat and, at least once in practice, the
@@ -160,22 +152,37 @@ failure, same contract as the cutout effect.
   equivalent, `feGaussianBlur`, the same way.
 - **Measure, don't estimate, when sizing text to fit the canvas.** A per-character-width formula
   undershot in practice (a 14-character hook line still ran off the 1080px canvas). `fitTextSize`
-  /`measureTextWidth` render the actual line through a throwaway ffmpeg pass and shrink the size
-  until it truly fits, for the hook/poster text and the end-card text alike.
+  /`measureTextWidth` render the actual line through a throwaway ffmpeg pass (on a canvas wider
+  than the video itself, so an oversized line is measured accurately instead of clipping at the
+  same edge the video would) and shrink the size until it truly fits, measuring against the exact
+  font file the real render uses — for the hook/poster text and the end-card text alike.
+- **Wrap before shrinking to illegible.** A long single-line config value (e.g. the end card's
+  join CTA) can run past one line's width at any legible size. `wrapAndFitText` packs it across up
+  to 3 lines instead, splitting on word boundaries by character count (a cheap proxy for pixel
+  width) rather than word count, so a long word landing mid-split doesn't leave one line far wider
+  than the other.
+- **Multi-line text gets one `drawtext` call per line, each centered independently** — a single
+  multi-line `drawtext` left-aligns every line to the longest one instead of centering each, and
+  the per-line `text_align` option isn't available on the older bundled-ffmpeg fallback this
+  project falls back to, so it can't be relied on.
 - All text stays out of the top 15% and bottom 20% of the screen (covered by Instagram's UI).
 
 ### Motion
 - Text comes in fast (0.2–0.3 s) and leaves fast. No animation that slows things down.
 - Cuts between clips: hard cut plus a short white flash (≤0.15 s).
-- Replay: only for the best moment (highest score, at least 3/5), 2× slow-mo, light 1.2× zoom, small yellow "REPLAY" tag.
 - Logo: small and slightly transparent in the top right corner during clips; the hero of the end card (below).
 - Opening, when `cutoutEffect` is on (section 3b): the player is cut out and placed in front of the hook text instead of the hook text sitting over plain footage.
+
+No slow-mo replay: an earlier version zoomed in and slowed down the best-scored moment with a
+"REPLAY" tag, but the moment DeepSeek picks as best isn't always the clearest one on screen —
+replaying an unclear moment just draws more attention to the ambiguity. Dropped rather than kept
+as a maybe-wrong highlight.
 
 ### Structure of a 15–20 second video
 | Part | Length | Content |
 | --- | --- | --- |
 | Opening | 0–3 s | Best clip + hook text |
-| Body | ~10–14 s | 2–4 moments, one replay for the best |
+| Body | ~10–14 s | 2–4 moments |
 | End card | 3 s | Logo splash (below): title + a general join CTA (`endCardSubtitle`), not a specific schedule — a fixed date on the end card goes stale once that session passes |
 
 **Bottom-center text (optional, user-entered at edit time).** Your own lines (venue, date, a
@@ -237,6 +244,14 @@ grid shows. Only the schedule block and meta line fall outside it, visible when 
 changes to a centered title in Archivo Black with the cutout player placed on top, logo/kicker/
 meta line unchanged. Falls back to the layout above on any cutout failure.
 
+**Backdrop, same variant:** referenced from the community's own match-poster designs (one sharp
+subject over a motion-blurred, grainy background) rather than the plain vignette the classic
+layout uses — the same frame the cutout came from, horizontally motion-blurred (`motionBlurFrame`
+in `edit.mjs`; ffmpeg has no motion-blur filter of its own and its `convolution` filter caps out
+at 7×7, too short a streak at 1080px wide, so this uses `sharp`'s arbitrary-size convolve kernel
+instead), plus a uniform film-grain pass (ffmpeg's `noise` filter, the same one the cinematic
+video grade uses) over the whole composite — subject and text included, not just the backdrop.
+
 ### Captions
 - Option 1: 3–8 words + 1–2 emoji, wordplay if possible.
 - Option 3 invites people to play; it mentions the next session only when one is set.
@@ -259,8 +274,7 @@ current, and a stale/wrong title would be worse than a mood pointer.
 | `coverSchedule` | Optional venue/date block on the cover (section 4, Cover); `\n`-separated, empty = hidden |
 | `colors` | `background`, `text`, `red`, `blue`, `yellow` (ffmpeg hex, e.g. `0xE54644`) |
 | `nextSession` | Schedule mentioned in caption 3 only (not drawn on the end card — see `endCardSubtitle`); empty = hidden |
-| `endCardTitle`, `endCardSubtitle`, `replayLabel` | Fixed on-video text (Indonesian, for the audience) |
-| `replaySeconds` | Maximum replay length before slow-mo |
+| `endCardTitle`, `endCardSubtitle` | Fixed on-video text (Indonesian, for the audience) |
 | `footageLook` | `"vivid"` or `"cinematic"` (section 3) |
 | `cutoutEffect` | `true`/`false` — "text behind the player" on the cover and video opening (section 3b) |
 | `cutoutTextLayer` | `"behind"` (default) or `"front"` — where the hook text sits relative to the player cutout in the video opening (section 3b) |
