@@ -14,7 +14,7 @@ You give it a Drive folder link, answer three questions, and get:
 
 ## What the editor does
 
-1. Lists the videos in a public Google Drive folder and picks the number you ask for at random.
+1. Lists the videos in a public Google Drive folder and picks them: a number at random, a range ("3-7"), or an exact list ("1,3,5") in the order you give.
 2. Sends a few frames of every clip to DeepSeek, which finds the key moment of each clip (goal, save, celebration…), scores it 1–5, picks the best cover frame and writes the hook, cover title and captions in Indonesian.
 3. Cuts every clip around its key moment. Better moments get more time; the total matches the length you asked for.
 4. Edits the video with ffmpeg:
@@ -23,7 +23,7 @@ You give it a Drive folder link, answer three questions, and get:
    - short white flash on every cut
    - one slow-mo replay (with zoom and a "REPLAY" tag) for the best moment
    - community logo in the corner
-   - end card with the big logo, call to action and (optionally) the next session
+   - end card logo splash: radial glow + medallion rings, the logo scales and fades in, then the call to action and (optionally) the next session
 5. Builds the cover: the sharpest frame near the chosen moment, in a minimalist sport layout with title, logo and labels.
 
 The full style rules are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md).
@@ -33,30 +33,23 @@ The full style rules are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md).
 | Tool | Version | Why |
 | --- | --- | --- |
 | [Node.js](https://nodejs.org) | 20 or newer | Runs the editor |
-| [ffmpeg](https://ffmpeg.org) | 7 or newer | Cuts, edits and encodes the video |
 | DeepSeek API key | — | Finds key moments and writes the copy ([platform.deepseek.com](https://platform.deepseek.com)) |
+
+ffmpeg/ffprobe need no separate install — `npm install` pulls in a working build
+(`@ffmpeg-installer/ffmpeg`, `@ffprobe-installer/ffprobe`). If a full ffmpeg is already on your
+PATH (`ffmpeg -filters` lists `drawtext`), the editor uses that one instead — it's newer and has
+one extra filter (`blurdetect`) the bundled build doesn't, used to sharpen the cover frame pick.
+Neither is required; the bundled build works on its own.
 
 ## Setup
 
-**1. Install ffmpeg**
-
-```powershell
-# Windows
-winget install Gyan.FFmpeg
-```
-```bash
-# macOS
-brew install ffmpeg
-```
-Open a new terminal afterwards and check it works: `ffmpeg -version`.
-
-**2. Install the dependencies**
+**1. Install the dependencies**
 
 ```bash
 npm install
 ```
 
-**3. Save your DeepSeek API key as an environment variable**
+**2. Save your DeepSeek API key as an environment variable**
 
 Windows (PowerShell). The key is typed hidden and never shows up in your history:
 ```powershell
@@ -68,18 +61,21 @@ macOS/Linux: add `export DEEPSEEK_API_KEY="..."` to `~/.zshrc` or `~/.bashrc`.
 Close and reopen the terminal (in VS Code, restart VS Code) so the variable is picked up.
 Never put the key in `config.json` or any file in this repo.
 
-**4. Check the logo**
+**3. Check the logo**
 
 The community logo is `logo.svg` in the repo root. To use another logo, replace that file
 (SVG or PNG) or point `"logo"` in `config.json` to it.
 
-**5. Run the self-test** (no Google Drive or DeepSeek needed)
+**4. Run the self-test** (no Google Drive or DeepSeek needed)
 
 ```bash
 npm test
 ```
 It renders two short videos from synthetic clips and checks size, length, audio, frame rate,
-the replay rules and the cover. Every line should end with ✓.
+the replay rules and the cover. Every line should end with ✓. Budget real time for it: the
+"text behind the player" video intro (section 3b in the visual guideline) cuts the player out
+frame by frame, which alone can take ~10 minutes per rendered video — normal, not stuck. Set
+`"cutoutEffect": false` in `config.json` first if you just want a quick sanity check.
 
 ## Usage
 
@@ -95,25 +91,47 @@ the replay rules and the cover. Every line should end with ✓.
 node edit.mjs "https://drive.google.com/drive/folders/<folder-id>?usp=sharing"
 ```
 
-It asks three questions:
+It first lists every video in the folder with a number, then asks three questions:
 
 ```
-Found 72 videos. How many to use? 4
+Found 72 videos:
+  1. IMG_0501.mp4
+  2. IMG_0502.mp4
+  3. IMG_0503.mp4
+  ...
+How many to use? (a number = that many at random; "3-7" = that range in order; "1,3,5" = exactly those, in that order) 4
 Final video length in seconds? (Enter = 20) 18
 AI model (DeepSeek prices from https://api-docs.deepseek.com/quick_start/pricing, checked 2026-12-16; now off-peak, half price):
   1. Budget   ≈ $0.0030  deepseek-flash watches and writes, short thinking
   2. Careful  ≈ $0.0051  deepseek-flash thinks longer: more accurate moments and cover frame
   3. Best     ≈ $0.0173  Careful + deepseek-v4-pro rewrites hook, cover title and captions
 Choose 1-3 (Enter = 2) 3
+Catatan untuk AI? (opsional, Enter untuk lewati) final musim ini, lawan FC Garuda
 ```
+
+"How many to use?" takes three shapes:
+
+| Answer | Meaning |
+| --- | --- |
+| `4` | 4 videos, picked at random |
+| `3-7` | Videos 3 to 7 from the numbered list, in that order (no shuffle) |
+| `1,3,5,8` | Exactly those videos, in the order given (no shuffle) — the first one becomes the opening/hook clip |
+
+The notes are free text sent straight to DeepSeek as true facts/instructions for this
+video — team names, context, what to mention or avoid. It never invents facts on its own,
+so anything not visible in the frames (names, the score, the occasion) only ends up in the
+hook/captions if you say so here. Leave it empty to skip.
 
 To skip the questions, pass the answers as arguments:
 
 ```bash
-node edit.mjs "<folder link>" 4 18 3
-#                             │  │  └ model: 1 Budget, 2 Careful, 3 Best
-#                             │  └ final length in seconds (at least 3 + 2 per clip)
-#                             └ number of clips
+node edit.mjs "<folder link>" 4 18 3 "final musim ini, lawan FC Garuda"
+node edit.mjs "<folder link>" 3-7 18 3 ""
+node edit.mjs "<folder link>" 1,3,5,8 18 3 ""
+#                             │       │  │  └ notes for DeepSeek (optional, "" to skip)
+#                             │       │  └ model: 1 Budget, 2 Careful, 3 Best
+#                             │       └ final length in seconds (at least 3 + 2 per clip)
+#                             └ number, range ("3-7") or list ("1,3,5") of clips
 ```
 
 While it runs it shows the clips it picked, the key moment found in each, and the actual
@@ -164,7 +182,27 @@ Everything you're likely to change is in [config.json](config.json):
 | `colors` | `background`, `text`, `red`, `blue`, `yellow` as ffmpeg hex (`0xE54644`) |
 | `logo` | Logo file (SVG or PNG) |
 | `font`, `fontSecondary`, `fontFamily` | Bold and secondary font files and their family name |
+| `fontDisplay`, `fontDisplayFamily` | Poster font for the "text behind the player" title, see below |
+| `fontJersey`, `fontJerseyFamily` | Font for the REPLAY tag, styled after European club jersey numbers |
+| `footageLook` | `"vivid"` (bright/punchy) or `"cinematic"` (football-aesthetic-edit grade, default) |
+| `cutoutEffect` | `true`/`false` — cuts the player out of the cover and video opening to put the title behind them instead of over them (see below) |
 | `deepseekPrices` | DeepSeek prices for the cost estimate |
+
+### "Text behind the player"
+
+When `cutoutEffect` is on (default), the editor cuts the player out of a frame with a local
+background-removal model (`@imgly/background-removal-node` — no API key, no per-call cost, but
+the first run downloads a model and every run is a bit slower) and puts the title behind them
+instead of over them:
+
+- **Cover:** always attempted; one model run on the chosen cover frame.
+- **Video opening:** the first ~3 seconds of the hook clip are cut out frame by frame — noticeably
+  slower to render (a model run per frame) — so the player appears to move in front of the hook
+  text instead of the text sitting over plain footage.
+
+Either one falls back to the plain layout/footage on any failure, so it never breaks a run. Turn
+`cutoutEffect` off in `config.json` to skip it (faster renders, classic layout). Details and the
+reference this was modeled on are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md) section 3b.
 
 ## Project structure
 
@@ -173,7 +211,7 @@ edit.mjs              the editor (single file)
 config.json           settings
 VISUAL-GUIDELINE.md   style guide for the video and cover, plus how to research design trends
 logo.svg              community logo
-fonts/                Barlow Condensed (SIL Open Font License, see fonts/OFL.txt)
+fonts/                Barlow Condensed + Archivo Black + Russo One (SIL Open Font License, see fonts/OFL*.txt)
 ready-to-upload/      results (not committed)
 ```
 
@@ -186,7 +224,7 @@ ready-to-upload/      results (not committed)
 | `DeepSeek HTTP 402 (DeepSeek balance is empty)` | Top up at [platform.deepseek.com](https://platform.deepseek.com) |
 | `No videos in that folder…` / `Could not download…` | Set the folder to "Anyone with the link" (usage step 1) |
 | `DeepSeek returned an empty answer` | Run it again; DeepSeek sometimes returns nothing |
-| `ffmpeg failed` / `'ffmpeg' is not recognized` | Install ffmpeg 7+ and open a new terminal |
+| `ffmpeg failed` with a filter error | Rare: a system ffmpeg on PATH is being used (see Requirements) and it's missing a filter. Remove/rename it from PATH to fall back to the bundled build, or install a fuller ffmpeg |
 | `Logo … not found` | Put `logo.svg` in the repo root or fix `"logo"` in `config.json` |
 
 ## Known limitations
@@ -198,5 +236,5 @@ ready-to-upload/      results (not committed)
 
 ## License notes
 
-- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt).
+- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt); Archivo Black, © The Archivo Black Project Authors, [SIL Open Font License 1.1](fonts/OFL-ArchivoBlack.txt); Russo One, © Jovanny Lemonad, [SIL Open Font License 1.1](fonts/OFL-RussoOne.txt).
 - Logo: © The Blessed Ballers. Not for reuse outside the community.

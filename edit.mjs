@@ -1,10 +1,14 @@
 // Highlight compilation editor for The Blessed Ballers mini soccer community.
 //
-//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3]
-//       Picks [count] random videos from the folder (access: "Anyone with the link"), merges
+//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes]
+//       Lists the videos in the folder (access: "Anyone with the link") and picks from them by
+//       [count]: a number ("4") picks that many at random, a range ("3-7") picks those videos in
+//       folder order, a comma list ("1,3,5") picks exactly those, in that order — then merges
 //       them into one Reels of [seconds] plus a caption file and a cover image in outputDir.
 //       Anything not given on the command line is asked for. The model menu shows the
 //       estimated DeepSeek cost of every option; the actual cost is printed at the end.
+//       [notes] is free text sent to DeepSeek as facts/instructions for this video (team
+//       names, context, what to avoid...). Optional, skip with Enter or "".
 //   node edit.mjs --test
 //       Checks the video pipeline with synthetic clips (no Google Drive, no DeepSeek).
 //
@@ -13,9 +17,14 @@
 // moment, one slow-mo replay for the best moment, corner logo, black end card with big logo.
 // DeepSeek looks at frames from every clip to find the key moments, then writes the captions.
 // Logo: put logo.svg (or .png) in this folder, matching "logo" in config.json.
-// Needs: ffmpeg, npm install, and the DEEPSEEK_API_KEY environment variable.
+// Needs: npm install and the DEEPSEEK_API_KEY environment variable. ffmpeg/ffprobe need no
+// system install — a full system ffmpeg on PATH is preferred when present, otherwise the
+// bundled (older, no blurdetect) build from npm is used automatically.
 import { Resvg } from "@resvg/resvg-js";
-import { execFile } from "node:child_process";
+import { removeBackground } from "@imgly/background-removal-node";
+import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
+import ffprobeInstaller from "@ffprobe-installer/ffprobe";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -26,15 +35,48 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const run = promisify(execFile);
+// Prefers a full system ffmpeg (newer, has every filter incl. blurdetect) when one is on PATH;
+// falls back to the bundled @ffmpeg-installer build (older, missing blurdetect — see
+// sharpestNear) so the editor works with no system install at all. Checked once at startup.
+function systemFfmpegHasDrawtext() {
+  try {
+    return /drawtext/.test(execFileSync("ffmpeg", ["-filters"], { encoding: "utf8" }));
+  } catch {
+    return false;
+  }
+}
+function hasSystemFfprobe() {
+  try {
+    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const BIN = {
+  ffmpeg: systemFfmpegHasDrawtext() ? "ffmpeg" : ffmpegInstaller.path,
+  ffprobe: hasSystemFfprobe() ? "ffprobe" : ffprobeInstaller.path,
+};
 const cfg = JSON.parse(fs.readFileSync("config.json", "utf8"));
 const W = 1080, H = 1920, END_SEC = 3, MAX_FRAMES = 24, DEFAULT_SEC = 20;
-const GRADE = "eq=contrast=1.08:saturation=1.25"; // footage stays bright and vivid
+const END_LOGO_CY = Math.round(H * 0.385); // vertical center the end-card logo/glow sit around
+// Footage color grade, chosen by "footageLook" in config.json.
+// "vivid": bright and punchy, the original look.
+// "cinematic": the football-aesthetic-edit look (teal shadows, warm highlights, vignette,
+// light grain) — contrast up, saturation down, colorbalance splits the tone, subtle noise.
+const LOOKS = {
+  vivid: "eq=contrast=1.08:saturation=1.25",
+  cinematic: "eq=contrast=1.15:saturation=0.85:gamma=0.92," +
+    "colorbalance=rs=-0.08:bs=0.12:rm=0.04:bm=-0.03:rh=0.08:bh=-0.06," +
+    "vignette=PI/6,noise=alls=8:allf=t+u",
+};
+const GRADE = LOOKS[cfg.footageLook] || LOOKS.vivid;
 const FILL = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1`;
 const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
 
 async function ff(bin, args, cwd) {
   try {
-    return (await run(bin, args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout;
+    return (await run(BIN[bin] ?? bin, args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout;
   } catch (e) {
     const tail = String(e.stderr || e.message).trim().split("\n").slice(-6).join("\n");
     throw new Error(`${bin} failed:\n${tail}`);
@@ -199,13 +241,14 @@ const isText = (s) => typeof s === "string" && s.trim() !== "";
 // Finds the key moment of every clip and writes the hook, cover title and captions with the
 // chosen mode. Sets c.moment and c.score on every clip (skipped clips: moment at the end,
 // score 3). Returns the copy plus the actual cost in USD.
-async function analyze(clips, frames, mode) {
+async function analyze(clips, frames, mode, adminNotes) {
   const hints = clips.map((c, i) => `${i + 1}. ${c.name.replace(/\.\w+$/, "")}`).join("\n");
   const session = cfg.nextSession ? `\nNext session: ${cfg.nextSession}` : "";
+  const extra = adminNotes ? `\nNotes from the admin for this video (true facts/instructions, follow them):\n${adminNotes}` : "";
   const seen = await chat(mode.vision, visionPrompt(), [
     ...frames.flatMap((f) => [{ type: "text", text: `Clip ${f.clip}, second ${f.t.toFixed(1)}:` },
       { type: "image_url", image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(f.file).toString("base64")}` } }]),
-    { type: "text", text: `The frames above come from ${clips.length} clips that will be merged into one video.\nClip file names (may contain hints):\n${hints}${session}` },
+    { type: "text", text: `The frames above come from ${clips.length} clips that will be merged into one video.\nClip file names (may contain hints):\n${hints}${session}${extra}` },
   ]);
   const out = seen.out;
   if (!isText(out.hook) || !Array.isArray(out.captions)) throw new Error("DeepSeek's answer has the wrong format.");
@@ -230,7 +273,7 @@ async function analyze(clips, frames, mode) {
     const draft = JSON.stringify({ hook, coverTitle: cover.title, captions });
     const coverNote = out.notes?.[cover.clip] ? ` (${out.notes[cover.clip]})` : "";
     const wrote = await chat(mode.writer, writerPrompt(),
-      `Notes per clip:\n${notes}\n\nKey moment scores:\n${moments}\n\nCover photo: from clip ${cover.clip + 1}${coverNote}.${session}\n\nFirst draft:\n${draft}`);
+      `Notes per clip:\n${notes}\n\nKey moment scores:\n${moments}\n\nCover photo: from clip ${cover.clip + 1}${coverNote}.${session}${extra}\n\nFirst draft:\n${draft}`);
     // Keep flash's draft for anything the writer leaves out.
     if (isText(wrote.out.hook)) hook = wrote.out.hook;
     if (isText(wrote.out.coverTitle)) cover.title = wrote.out.coverTitle;
@@ -289,8 +332,15 @@ async function extractFrames(clips, dir) {
 // motion-blurred, so we look around it for the cleanest frame.
 async function sharpestNear(c, t) {
   const from = clamp(t - 0.75, 0, Math.max(0, c.dur - 1.5));
-  const log = await ff("ffmpeg", ["-v", "error", "-ss", from.toFixed(2), "-t", "1.5", "-i", c.file,
-    "-vf", "fps=8,blurdetect,metadata=print:file=-", "-f", "null", "-"]);
+  let log;
+  try {
+    log = await ff("ffmpeg", ["-v", "error", "-ss", from.toFixed(2), "-t", "1.5", "-i", c.file,
+      "-vf", "fps=8,blurdetect,metadata=print:file=-", "-f", "null", "-"]);
+  } catch (e) {
+    // Some ffmpeg builds don't have blurdetect; skip the sharpness refinement rather than fail.
+    if (!/No such filter: 'blurdetect'/.test(e.message)) throw e;
+    return clamp(t, 0, c.dur - 0.1);
+  }
   let best = { t: clamp(t, 0, c.dur - 0.1), blur: Infinity }, at = 0;
   for (const line of log.split("\n")) {
     const pts = line.match(/pts_time:([\d.]+)/), blur = line.match(/lavfi\.blur=([\d.]+)/);
@@ -298,6 +348,54 @@ async function sharpestNear(c, t) {
     if (blur && Number(blur[1]) < best.blur) best = { t: from + at, blur: Number(blur[1]) };
   }
   return best.t;
+}
+
+// ---------- subject cutout ("text behind the player" look) ----------
+//
+// Runs a local ONNX segmentation model (@imgly/background-removal-node, no API key, no per-call
+// cost) on a still frame and returns a transparent PNG with only the player left. Used so a big
+// title/hook can sit behind the subject instead of over it, football-aesthetic-edit style.
+// Never throws: on any failure the caller falls back to the plain layout/footage.
+async function removeBg(file, outFile, model) {
+  const blob = await removeBackground(file, { model, output: { format: "image/png" } });
+  fs.writeFileSync(outFile, Buffer.from(await blob.arrayBuffer()));
+  return outFile;
+}
+
+async function cutout(file, outFile, model) {
+  try {
+    return await removeBg(file, outFile, model);
+  } catch (e) {
+    console.log(`ℹ Cutout skipped (${e.message}).`);
+    return null;
+  }
+}
+
+// Cuts the player out of every frame of the first `min(3, clip.take)` seconds of the opening
+// clip, so the video can open with the hook text behind them instead of over the footage.
+// This is much slower than the single cover cutout (one model run per frame, ~30/second), which
+// is why it is only done for a few seconds and only when cfg.cutoutEffect is on. Returns null —
+// render() then falls back to the plain hook-over-footage opening — when disabled or on error.
+async function prepareIntroCutout(clip, work) {
+  if (!cfg.cutoutEffect) return null;
+  const nominalSec = Math.min(3, clip.take);
+  if (nominalSec < 0.5) return null;
+  try {
+    const dir = fs.mkdtempSync(path.join(work, "intro-"));
+    await ff("ffmpeg", ["-v", "error", "-y", "-ss", clip.start.toFixed(3), "-t", nominalSec.toFixed(3),
+      "-i", clip.file, "-vf", `${FILL},${GRADE},fps=30`, path.join(dir, "f%04d.png")]);
+    const frames = fs.readdirSync(dir).filter((f) => f.endsWith(".png")).sort();
+    if (!frames.length) return null;
+    console.log(`✂ Cutting out the player for the intro (${frames.length} frames, this takes a while)…`);
+    for (const [i, f] of frames.entries()) {
+      await removeBg(path.join(dir, f), path.join(dir, f), "small");
+      if ((i + 1) % 10 === 0 || i === frames.length - 1) console.log(`  ${i + 1}/${frames.length}`);
+    }
+    return { dir, introSec: frames.length / 30 };
+  } catch (e) {
+    console.log(`ℹ Intro cutout skipped (${e.message}).`);
+    return null;
+  }
 }
 
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -339,17 +437,94 @@ function coverOverlay(title, clipCount) {
     defaultFontFamily: cfg.fontFamily } }).render().asPng();
 }
 
-// cover: { clip (index), second, title } from analyze().
+// "Text behind the player" cover (see VISUAL-GUIDELINE.md): same logo/kicker/meta chrome as
+// coverOverlay(), but the title sits big and centered in Archivo Black — the player cutout is
+// layered on top of this afterwards, so the subject appears to stand in front of the type.
+function editorialOverlay(title, clipCount) {
+  const lines = title.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2);
+  const size = Math.min(230, Math.floor(980 / (Math.max(...lines.map((l) => l.length)) * 0.6)));
+  const lead = Math.round(size * 0.92);
+  const firstBase = 960 - (lead * (lines.length - 1)) / 2 + size * 0.35;
+  const { text: ink, red, yellow, background } = Object.fromEntries(
+    Object.entries(cfg.colors).map(([k, v]) => [k, v.replace(/^0x/, "#")]));
+  const hasLogo = cfg.logo && fs.existsSync(cfg.logo);
+  const logo = hasLogo
+    ? `<image x="80" y="262" width="88" height="88" xlink:href="data:image/${/\.svg$/i.test(cfg.logo) ? "svg+xml" : "png"};base64,${fs.readFileSync(cfg.logo).toString("base64")}"/>`
+    : "";
+  const t = (x, y, weight, size, extra, s, family = cfg.fontFamily) =>
+    `<text x="${x}" y="${y}" font-family="${family}" font-weight="${weight}" font-size="${size}" ${extra}>${xml(s)}</text>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}">
+  <defs>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${background}" stop-opacity="0.6"/>
+      <stop offset="0.25" stop-color="${background}" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="${W}" height="${H}" fill="url(#t)"/>
+  ${logo}
+  ${t(hasLogo ? 190 : 80, 318, 600, 30, `letter-spacing="5" fill="${ink}" fill-opacity="0.9"`, cfg.community.toUpperCase())}
+  <rect x="80" y="372" width="72" height="8" fill="${red}"/>
+  ${t(80, 460, 600, 36, `letter-spacing="8" fill="${yellow}"`, cfg.coverKicker)}
+  ${lines.map((l, i) => t(W / 2, firstBase + i * lead, 900, size,
+    `text-anchor="middle" letter-spacing="-2" fill="${ink}" stroke="${background}" stroke-width="${Math.round(size * 0.045)}" paint-order="stroke"`,
+    l, cfg.fontDisplayFamily)).join("\n  ")}
+  ${t(80, 1790, 600, 30, `letter-spacing="6" fill="${ink}" fill-opacity="0.6"`, cfg.coverFooter.replace("{n}", clipCount))}
+</svg>`;
+  return new Resvg(svg, { font: { fontFiles: [cfg.font, cfg.fontSecondary, cfg.fontDisplay], loadSystemFonts: false,
+    defaultFontFamily: cfg.fontFamily } }).render().asPng();
+}
+
+// cover: { clip (index), second, title } from analyze(). When cfg.cutoutEffect is on, the
+// player is cut out of the frame and placed in front of a big centered title (editorialOverlay);
+// any failure (model error, etc.) falls back to the classic bottom-left title layout.
 async function saveCover(clips, cover, outFile) {
   const c = clips[cover.clip];
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-cover-"));
+  const at = (await sharpestNear(c, cover.second)).toFixed(2);
+
+  let cut = null;
+  if (cfg.cutoutEffect) {
+    const frame = path.join(work, "frame.png");
+    await ff("ffmpeg", ["-v", "error", "-y", "-ss", at, "-i", c.file, "-frames:v", "1", "-vf", FILL, frame]);
+    cut = await cutout(frame, path.join(work, "cutout.png"), "medium");
+  }
   const overlay = path.join(work, "overlay.png");
-  fs.writeFileSync(overlay, coverOverlay(cover.title, clips.length));
-  await ff("ffmpeg", ["-v", "error", "-y", "-ss", (await sharpestNear(c, cover.second)).toFixed(2), "-i", c.file,
-    "-i", overlay, "-frames:v", "1", "-filter_complex",
-    `[0:v]${FILL},eq=contrast=1.06:saturation=0.88:brightness=-0.02,vignette=PI/6[bg];[bg][1:v]overlay`,
-    "-q:v", "2", path.resolve(outFile)]);
+  fs.writeFileSync(overlay, (cut ? editorialOverlay : coverOverlay)(cover.title, clips.length));
+
+  const filter = `[0:v]${FILL},eq=contrast=1.06:saturation=0.88:brightness=-0.02,vignette=PI/6[bg];[bg][1:v]overlay` +
+    (cut ? "[bgtext];[bgtext][2:v]overlay" : "");
+  await ff("ffmpeg", ["-v", "error", "-y", "-ss", at, "-i", c.file, "-i", overlay, ...(cut ? ["-i", cut] : []),
+    "-frames:v", "1", "-filter_complex", filter, "-q:v", "2", path.resolve(outFile)]);
   fs.rmSync(work, { recursive: true, force: true });
+}
+
+// Radial glow + medallion rings behind the end-card logo (see VISUAL-GUIDELINE.md, end card):
+// a designed badge moment instead of a flat background, so the splash makes the logo the hero
+// rather than a small mark next to text. Static (the logo itself does the animating).
+function endGlowPng() {
+  const { red, yellow, background } = Object.fromEntries(
+    Object.entries(cfg.colors).map(([k, v]) => [k, v.replace(/^0x/, "#")]));
+  const cx = W / 2, cy = END_LOGO_CY;
+  const ticks = [45, 135, 225, 315].map((deg) => {
+    const rad = (deg * Math.PI) / 180, r1 = 372, r2 = 408;
+    const x1 = cx + r1 * Math.cos(rad), y1 = cy + r1 * Math.sin(rad);
+    const x2 = cx + r2 * Math.cos(rad), y2 = cy + r2 * Math.sin(rad);
+    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" ` +
+      `stroke="${yellow}" stroke-width="4" stroke-opacity="0.5" stroke-linecap="round"/>`;
+  }).join("\n  ");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
+  <defs>
+    <radialGradient id="glow" cx="${cx}" cy="${cy}" r="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="${red}" stop-opacity="0.35"/>
+      <stop offset="45%" stop-color="${yellow}" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="${background}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="${W}" height="${H}" fill="${background}"/>
+  <circle cx="${cx}" cy="${cy}" r="480" fill="url(#glow)"/>
+  <circle cx="${cx}" cy="${cy}" r="312" fill="none" stroke="${yellow}" stroke-width="3" stroke-opacity="0.45"/>
+  <circle cx="${cx}" cy="${cy}" r="360" fill="none" stroke="${red}" stroke-width="2" stroke-opacity="0.3"/>
+  ${ticks}
+</svg>`;
+  return new Resvg(svg).render().asPng();
 }
 
 // Logo from config: SVG is converted to PNG first (ffmpeg can't read SVG).
@@ -371,6 +546,8 @@ async function render(clips, hook, outFile) {
   // Font and text files live in the work folder so the ffmpeg filters can use relative names
   // (Windows paths with "C:" would need escaping inside a filter).
   fs.copyFileSync(cfg.font, path.join(work, "font.ttf"));
+  fs.copyFileSync(cfg.fontDisplay, path.join(work, "fontDisplay.ttf"));
+  fs.copyFileSync(cfg.fontJersey, path.join(work, "fontJersey.ttf"));
   fs.writeFileSync(path.join(work, "hook.txt"), hook);
   fs.writeFileSync(path.join(work, "end1.txt"), cfg.endCardTitle);
   // The next session is optional: leave "nextSession" empty in config.json to hide it.
@@ -379,31 +556,93 @@ async function render(clips, hook, outFile) {
   const { background, text: ink, red, blue, yellow } = cfg.colors;
   // Text without a box: outline + soft shadow keeps it readable on any footage.
   // Everything sits below the top 15% and above the bottom 20% (covered by Instagram's UI).
+  // No text_align=C: the bundled ffmpeg (@ffmpeg-installer) predates that drawtext option.
+  // x=(w-text_w)/2 still centers the block; a shorter second line just isn't individually
+  // re-centered within it.
   const text = (f, size, y, extra = "") =>
-    `drawtext=fontfile=font.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}:text_align=C` +
+    `drawtext=fontfile=font.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
     `:line_spacing=10:borderw=5:bordercolor=black@0.85:shadowy=6:shadowcolor=black@0.5:x=(w-text_w)/2:y=${y}${extra}`;
+  // Same as text(), but the big poster font used for the "text behind the player" intro.
+  const posterText = (f, size, y) =>
+    `drawtext=fontfile=fontDisplay.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
+    `:line_spacing=6:borderw=8:bordercolor=black@0.85:shadowy=8:shadowcolor=black@0.6:x=(w-text_w)/2:y=${y}`;
   const bar = (color, y, extra = "") => `drawbox=x=(iw-160)/2:y=${y}:w=160:h=12:color=${color}:t=fill${extra}`;
   const flash = "fade=t=in:d=0.15:color=white"; // short white flash at the start of a cut
   const logo = logoPng(work);
+  if (logo) fs.writeFileSync(path.join(work, "endglow.png"), endGlowPng());
+  // "Text behind the player" opening: cfg.cutoutEffect cuts the player out of the first few
+  // seconds frame by frame so the hook text can sit behind them. Falls back to the plain
+  // hook-over-footage opening below on any failure (slow model, no suitable frame, etc.).
+  const intro = await prepareIntroCutout(clips[0], work);
 
   const g = [];
   let segs = "", n = 0, total = END_SEC;
-  clips.forEach((c, i) => {
+
+  // ---- clip 0: the hook opening ----
+  {
+    const c = clips[0];
+    const audio0 = c.hasAudio
+      ? `[0:a]aresample=44100,aformat=channel_layouts=stereo`
+      : `anullsrc=r=44100:cl=stereo,atrim=duration=${c.take}`;
+    if (intro) {
+      const { introSec } = intro, restSec = c.take - introSec, introIdx = clips.length;
+      // split=3: base0 feeds forrep0 (replay source) plus two more copies — baseIntro and
+      // baseRest each get used by exactly one downstream filter below (a link can only be
+      // consumed once; reusing the same pad label twice is a filtergraph error).
+      g.push(
+        `[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=3[baseIntro][baseRest][forrep0]`,
+        `${audio0},asplit=3[aintro][arest0][arsrc0]`,
+        // Intro: darker, blurred backdrop behind the big poster text, player cutout on top.
+        `[baseIntro]trim=start=0:end=${introSec.toFixed(3)},setpts=PTS-STARTPTS,` +
+          `boxblur=14:2,eq=contrast=1.05:brightness=-0.22:saturation=0.7,${posterText("hook.txt", 170, "h*0.4")}[texti]`,
+        `[${introIdx}:v]format=rgba[cuti]`,
+        `[texti][cuti]overlay=format=auto,fps=30[v0a]`,
+        `[aintro]atrim=duration=${introSec.toFixed(3)},asetpts=PTS-STARTPTS[a0a]`,
+        `[baseRest]trim=start=${introSec.toFixed(3)}:end=${c.take.toFixed(3)},setpts=PTS-STARTPTS,fps=30[v0b]`,
+        `[arest0]atrim=start=${introSec.toFixed(3)}:duration=${restSec.toFixed(3)},asetpts=PTS-STARTPTS[a0b]`,
+      );
+      segs += `[v0a][a0a][v0b][a0b]`;
+      n += 2;
+    } else {
+      g.push(`[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base0][forrep0]`);
+      // Hook: red accent bar + text fading in over 0.25 s, shown for 3 seconds.
+      const hookText = `,${bar(red, "ih*0.18-36", ":enable='lt(t,3)'")},${text("hook.txt", 120, "h*0.18", ":alpha='min(1,t/0.25)':enable='lt(t,3)'")}`;
+      g.push(`[base0]fps=30${hookText}[v0]`, `${audio0},asplit=2[a0][arsrc0]`);
+      segs += `[v0][a0]`;
+      n++;
+    }
+    total += c.take;
+
+    if (c.rep > 0) {
+      // Replay: 1.2× zoom, white flash, small yellow "REPLAY" tag with black text.
+      const from = c.repFrom.toFixed(2), dur = c.rep.toFixed(2);
+      g.push(`[forrep0]trim=start=${from}:duration=${dur},setpts=2*(PTS-STARTPTS),fps=30,` +
+          `crop=iw/1.2:ih/1.2,scale=${W}:${H},setsar=1,${flash},` +
+          `drawtext=fontfile=fontJersey.ttf:textfile=replay.txt:expansion=none:fontcolor=${background}:fontsize=48` +
+          `:box=1:boxcolor=${yellow}:boxborderw=14:x=(w-text_w)/2:y=h*0.17[rv0]`,
+        `[arsrc0]atrim=start=${from}:duration=${dur},asetpts=PTS-STARTPTS,atempo=0.5[ra0]`);
+      segs += `[rv0][ra0]`;
+      n++;
+      total += c.rep * 2;
+    } else {
+      g.push(`[forrep0]nullsink`, `[arsrc0]anullsink`);
+    }
+  }
+
+  // ---- clips 1+: unchanged (no hook, no cutout) ----
+  clips.slice(1).forEach((c, idx) => {
+    const i = idx + 1;
     const { rep } = c;
     const audio = c.hasAudio
       ? `[${i}:a]aresample=44100,aformat=channel_layouts=stereo`
       : `anullsrc=r=44100:cl=stereo,atrim=duration=${c.take}`;
-    // Hook: red accent bar + text fading in over 0.25 s, shown for 3 seconds.
-    const hookText = i === 0
-      ? `,${bar(red, "ih*0.18-36", ":enable='lt(t,3)'")},${text("hook.txt", 120, "h*0.18", ":alpha='min(1,t/0.25)':enable='lt(t,3)'")}`
-      : "";
     // fps=30 is applied only after the replay is slowed down, so 60 fps phone clips give
     // smooth slow-mo (not choppy 15 fps).
     // ponytail: static center crop. Horizontal footage keeps only ~1/3 of the pitch width,
     // action near the edges can fall out of frame. Upgrade: a crop that follows the ball.
     g.push(
       `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
-      `[base${i}]fps=30${i > 0 ? `,${flash}` : ""}${hookText}[v${i}]`,
+      `[base${i}]fps=30,${flash}[v${i}]`,
       `${audio},asplit=2[a${i}][arsrc${i}]`,
     );
     segs += `[v${i}][a${i}]`;
@@ -414,7 +653,7 @@ async function render(clips, hook, outFile) {
       const from = c.repFrom.toFixed(2), dur = rep.toFixed(2);
       g.push(`[forrep${i}]trim=start=${from}:duration=${dur},setpts=2*(PTS-STARTPTS),fps=30,` +
           `crop=iw/1.2:ih/1.2,scale=${W}:${H},setsar=1,${flash},` +
-          `drawtext=fontfile=font.ttf:textfile=replay.txt:expansion=none:fontcolor=${background}:fontsize=48` +
+          `drawtext=fontfile=fontJersey.ttf:textfile=replay.txt:expansion=none:fontcolor=${background}:fontsize=48` +
           `:box=1:boxcolor=${yellow}:boxborderw=14:x=(w-text_w)/2:y=h*0.17[rv${i}]`,
         `[arsrc${i}]atrim=start=${from}:duration=${dur},asetpts=PTS-STARTPTS,atempo=0.5[ra${i}]`);
       segs += `[rv${i}][ra${i}]`;
@@ -424,14 +663,36 @@ async function render(clips, hook, outFile) {
       g.push(`[forrep${i}]nullsink`, `[arsrc${i}]anullsink`);
     }
   });
-  // Logo: small and slightly transparent in the top right during clips, big on the end card.
-  const L = clips.length;
-  if (logo) g.push(`[${L}:v]split=2[lg1][lg2]`, `[lg1]scale=150:-1,format=rgba,colorchannelmixer=aa=0.85[wm]`,
-    `[lg2]scale=420:-1[lgbig]`);
+
+  // Logo: small and slightly transparent in the top right during clips. On the end card it's
+  // the hero: big (560px) and fades in over the first 0.35s against a radial glow + medallion-
+  // ring backdrop (endGlowPng) instead of a flat background.
+  const L = clips.length + (intro ? 1 : 0);
+  const G = L + 1; // endglow.png, only present alongside the logo
+  if (logo) g.push(
+    // loop turns the single still frame into a real stream so fade() below can actually
+    // animate over time (a bare single-frame input only gets evaluated once). trim is required
+    // here: loop=-1 alone is a genuinely infinite stream, and with no consumer that naturally
+    // bounds it (unlike endbg below, which flows into a trim of its own) ffmpeg will keep
+    // grinding on it indefinitely instead of finishing. total is already the full video length.
+    `[${L}:v]loop=loop=-1:size=1:start=0,trim=duration=${total.toFixed(3)},fps=30,split=2[lg1][lg2]`,
+    `[lg1]scale=150:-1,format=rgba,colorchannelmixer=aa=0.85[wm]`,
+    // Fixed hero size + fade in (no scale animation: a time-varying scale broke on the older
+    // bundled ffmpeg fallback, and the fallback has to actually work, not just the good one).
+    `[lg2]scale=560:560,format=rgba,fade=t=in:st=0:d=0.35:alpha=1[lgbig]`,
+    `[${G}:v]loop=loop=-1:size=1:start=0,trim=duration=${END_SEC},fps=30,format=yuv420p[endbg]`,
+  );
   g.push(
-    `color=c=${background}:s=${W}x${H}:d=${END_SEC}:r=30,format=yuv420p` +
-      (logo ? `[endbg];[endbg][lgbig]overlay=(W-w)/2:H*0.42-h-60:format=auto,format=yuv420p,` : ",") +
-      `${flash},${text("end1.txt", 100, "h*0.42")},${bar(blue, "ih*0.42+120")},${text("end2.txt", 54, "h*0.5")}[end]`,
+    (logo
+      // shortest=1: without it, overlay runs to the LONGER of its two inputs by default — lgbig
+      // is now bounded to the full video length (see above), not just END_SEC, so this is what
+      // actually keeps the end card at END_SEC instead of stretching across the whole video.
+      ? `[endbg][lgbig]overlay=x='(W-w)/2':y='${END_LOGO_CY}-h/2':format=auto:shortest=1,format=yuv420p,`
+      : `color=c=${background}:s=${W}x${H}:d=${END_SEC}:r=30,format=yuv420p,`) +
+      `${flash},` +
+      `${text("end1.txt", 100, `${END_LOGO_CY + 440}`, ":alpha='if(lt(t,0.4),0,min(1,(t-0.4)/0.3))'")},` +
+      `${bar(blue, `${END_LOGO_CY + 550}`)},` +
+      `${text("end2.txt", 54, `${END_LOGO_CY + 590}`, ":alpha='if(lt(t,0.5),0,min(1,(t-0.5)/0.3))'")}[end]`,
     `anullsrc=r=44100:cl=stereo,atrim=duration=${END_SEC}[ae]`,
     `${segs}[end][ae]concat=n=${n + 1}:v=1:a=1[cv][a]`,
     logo ? `[cv][wm]overlay=W-w-40:40:enable='lt(t,${(total - END_SEC).toFixed(2)})'[v]` : `[cv]null[v]`,
@@ -440,7 +701,8 @@ async function render(clips, hook, outFile) {
   await ff("ffmpeg", ["-v", "error", "-y",
     // -ss/-t before -i: each input only uses its `take` seconds around the moment.
     ...clips.flatMap((c) => ["-ss", c.start.toFixed(3), "-t", c.take.toFixed(3), "-i", path.resolve(c.file)]),
-    ...(logo ? ["-i", logo] : []),
+    ...(intro ? ["-framerate", "30", "-i", path.join(intro.dir, "f%04d.png")] : []),
+    ...(logo ? ["-i", logo, "-i", path.join(work, "endglow.png")] : []),
     "-filter_complex", g.join(";"), "-map", "[v]", "-map", "[a]",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "128k",
     "-movflags", "+faststart", path.resolve(outFile)], work);
@@ -459,6 +721,33 @@ function shuffle(list) {
   return a;
 }
 
+// Parses the "how many to use" answer against the numbered list the user was just shown:
+//   "4"       -> 4 random videos
+//   "3-7"     -> videos 3 to 7, in that order, no shuffle
+//   "1,3,5,8" -> exactly those videos, in the order given, no shuffle
+function pickVideos(videos, answer) {
+  const range = answer.match(/^(\d+)\s*-\s*(\d+)$/);
+  if (range) {
+    const from = Number(range[1]), to = Number(range[2]);
+    if (from < 1 || to > videos.length || from > to) {
+      throw new Error(`Range must be within 1-${videos.length} and in order, e.g. 3-7.`);
+    }
+    return { picked: videos.slice(from - 1, to), random: false };
+  }
+  if (answer.includes(",")) {
+    const idx = answer.split(",").map((s) => Number(s.trim()));
+    if (idx.some((n) => !Number.isInteger(n) || n < 1 || n > videos.length)) {
+      throw new Error(`Each number in the list must be from 1 to ${videos.length}.`);
+    }
+    return { picked: idx.map((n) => videos[n - 1]), random: false };
+  }
+  const count = Number(answer);
+  if (!Number.isInteger(count) || count < 1 || count > videos.length) {
+    throw new Error(`Must be a number from 1 to ${videos.length}, a range like 3-7, or a list like 1,3,5.`);
+  }
+  return { picked: shuffle(videos).slice(0, count), random: true };
+}
+
 // Input lines are read through an iterator so none get lost, also when answers are
 // sent all at once (for example through a pipe).
 let rl, lines;
@@ -470,26 +759,27 @@ async function ask(question) {
   return (value ?? "").trim();
 }
 
-async function main(link, countArg, secArg, modeArg) {
+async function main(link, countArg, secArg, modeArg, notesArg) {
   const folderId = link?.match(/\/folders\/([\w-]{20,})/)?.[1];
-  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3]');
+  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes]');
   if (!process.env.DEEPSEEK_API_KEY) throw new Error("DEEPSEEK_API_KEY is not set.");
 
   const videos = await listVideos(folderId);
   if (!videos.length) throw new Error(`No videos in that folder, or it isn't shared yet. ${ACCESS_HINT}`);
+  console.log(`Found ${videos.length} videos:\n${videos.map((f, i) => `  ${i + 1}. ${f.name}`).join("\n")}`);
 
-  const count = Number(countArg || await ask(`Found ${videos.length} videos. How many to use? `));
-  if (!Number.isInteger(count) || count < 1 || count > videos.length) {
-    throw new Error(`Count must be a number from 1 to ${videos.length}.`);
-  }
+  const countAnswer = (countArg || await ask(`How many to use? ` +
+    `(a number = that many at random; "3-7" = that range in order; "1,3,5" = exactly those, in that order) `)).trim();
+  const { picked, random } = pickVideos(videos, countAnswer);
+  const count = picked.length;
   const target = Number(secArg || await ask(`Final video length in seconds? (Enter = ${DEFAULT_SEC}) `) || DEFAULT_SEC);
   const minSec = END_SEC + count * 2; // at least 2 seconds per clip on average
   if (!(target >= minSec)) throw new Error(`${count} videos need at least ${minSec} seconds.`);
   const mode = await askMode(count * framesPerClip(count), modeArg);
+  const notes = (notesArg ?? await ask("Catatan untuk AI? (opsional, Enter untuk lewati) ")).trim();
   rl?.close();
 
-  const picked = shuffle(videos).slice(0, count);
-  console.log(`🎲 Randomly picked:\n${picked.map((f) => `   - ${f.name}`).join("\n")}`);
+  console.log(`${random ? "🎲 Randomly picked" : "📋 Using"}:\n${picked.map((f) => `   - ${f.name}`).join("\n")}`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-clips-"));
   const raw = [];
   for (const [i, f] of picked.entries()) {
@@ -498,7 +788,7 @@ async function main(link, countArg, secArg, modeArg) {
     raw.push({ file, name: f.name, ...(await probe(file)) });
   }
   console.log(`👀 Finding key moments and writing captions (${mode.label})…`);
-  const copy = await analyze(raw, await extractFrames(raw, work), mode);
+  const copy = await analyze(raw, await extractFrames(raw, work), mode, notes);
   console.log(`💵 DeepSeek cost for this video: ${usdText(copy.usd)}`);
   const clips = plan(raw, target);
   const fmt = (s) => s.toFixed(1);
@@ -516,7 +806,7 @@ async function main(link, countArg, secArg, modeArg) {
   const total = await render(clips, copy.hook, outVideo);
   await saveCover(clips, copy.cover, outCover);
   const options = copy.captions.map((c, i) => `=== OPTION ${i + 1} ===\n${c}\n\n${cfg.hashtags}`).join("\n\n");
-  fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
+  fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
   fs.rmSync(work, { recursive: true, force: true });
 
   console.log(`✔ Done (${fmt(total)}s). Upload these files to the "result" folder in Google Drive:\n` +
@@ -578,7 +868,7 @@ async function selfTest() {
 
 try {
   if (process.argv[2] === "--test") await selfTest();
-  else await main(...process.argv.slice(2, 6));
+  else await main(...process.argv.slice(2, 7));
 } catch (e) {
   rl?.close();
   console.error(`✖ ${e.message}`);

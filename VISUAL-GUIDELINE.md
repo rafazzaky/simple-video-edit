@@ -42,8 +42,19 @@ The clubs use condensed, heavy, all-caps sans-serif type on screen and on shirts
 | Hook, end card title, labels | **Barlow Condensed ExtraBold** | Used by the editor: `fonts/BarlowCondensed-ExtraBold.ttf` |
 | Secondary text (schedule, small lines) | Barlow Condensed SemiBold | Downloaded: `fonts/BarlowCondensed-SemiBold.ttf` |
 | Alternatives with the same feel | Bebas Neue, Oswald, Anton | All OFL, from Google Fonts |
+| "Text behind the player" poster title (section 3b, section 4) | **Archivo Black** | Used by the editor: `fonts/ArchivoBlack-Regular.ttf` |
+| REPLAY tag | **Russo One** | Used by the editor: `fonts/RussoOne-Regular.ttf` |
 
-To change the font, put the `.ttf` in `fonts/` and update `"font"` in `config.json`.
+To change the font, put the `.ttf` in `fonts/` and update `"font"` in `config.json`. The poster
+title font is separate: `"fontDisplay"` / `"fontDisplayFamily"`; the REPLAY tag's is
+`"fontJersey"` / `"fontJerseyFamily"`.
+
+**Why Russo One for the REPLAY tag:** European club jersey numbers are bold, rounded, geometric
+sans — a look free alternatives rarely nail, since most condensed display fonts (Barlow
+Condensed included) are built for *words*, not single bold digits. Russo One was picked over two
+other OFL candidates (Francois One: scoreboard/vintage; Saira Stencil One: stencil-cut) by
+rendering all three in the project's own colors and comparing side by side — closest to the
+rounded, solid numerals clubs actually wear.
 
 ### Colors
 Colors themselves can't be copyrighted, but exact brand codes next to football imagery can make
@@ -58,8 +69,35 @@ same family, plus one highlight inspired by the references:
 | Accent 2 (end card bar) | Blue `#3567A2` | Barcelona and Chelsea blue; our logo |
 | Highlight (REPLAY tag) | Signal yellow `#FFD60A` | Dortmund's yellow and black (not their exact brand code) |
 
-Footage grade: bright and vivid (contrast +8%, saturation +25%). The dark cinematic grade is
-for photos and portraits (covers, player cards), not for phone footage of evening matches.
+**Footage grade**, set by `"footageLook"` in `config.json`:
+
+| Look | What it does | When |
+| --- | --- | --- |
+| `vivid` | Bright and punchy: contrast +8%, saturation +25%. The original look. | Daytime footage, when colors are already flat and need to pop. |
+| `cinematic` (default) | Contrast +15%, saturation −15%, teal shadows / warm highlights (`colorbalance`), soft vignette, light film grain. The grade common to football-aesthetic edit accounts on Instagram — moodier and more "produced" than raw phone footage. | Evening/indoor matches, or whenever the community wants the more cinematic feel. |
+
+> Section 6 ordinarily pulls fresh references through Panggil.net before writing a style change
+> like this. This one is based on the football-aesthetic-edit genre's well-established
+> conventions (teal/orange grading, vignette, grain) rather than a fresh pull — worth re-checking
+> against live accounts next time section 6 is repeated.
+
+### 3b. "Text behind the player" (cutout effect)
+Editorial football photography sometimes runs a big number or word behind the player, with the
+player cut out in front of it (not a box or banner — the subject genuinely overlaps the type).
+Reference: a magazine-style cover with a bold match-clock number behind a player wearing a face
+guard, the player's head breaking into the bottom of the digits.
+
+We reproduce this with a local background-removal model (no API key, no per-call cost — see
+`cutout()` / `prepareIntroCutout()` in `edit.mjs`), not with any club's actual photo:
+
+| Where | What happens | Falls back to |
+| --- | --- | --- |
+| Cover | The chosen cover frame is cut out once; the title is drawn big and centered in Archivo Black behind it (`editorialOverlay()`), the cutout placed on top. | Classic bottom-left title cover (`coverOverlay()`) if the cutout fails. |
+| Video opening | The first ~3 seconds of the hook clip are cut out frame by frame (slow — a model run per frame); the hook text is drawn big behind a blurred, darkened backdrop, with the player cutout moving in front of it. | The plain hook-text-over-footage opening (same as before this feature) on any failure. |
+
+Toggle with `"cutoutEffect"` in `config.json`. The video version meaningfully slows down
+rendering (one model run per frame for those 3 seconds) — turn it off if that's not worth the
+render time.
 
 ### Graphic types
 | Type | Seen at | How we use it |
@@ -87,14 +125,31 @@ for photos and portraits (covers, player cards), not for phone footage of evenin
 - Text comes in fast (0.2–0.3 s) and leaves fast. No animation that slows things down.
 - Cuts between clips: hard cut plus a short white flash (≤0.15 s).
 - Replay: only for the best moment (highest score, at least 3/5), 2× slow-mo, light 1.2× zoom, small yellow "REPLAY" tag.
-- Logo: small and slightly transparent in the top right corner; big only on the end card.
+- Logo: small and slightly transparent in the top right corner during clips; the hero of the end card (below).
+- Opening, when `cutoutEffect` is on (section 3b): the player is cut out and placed in front of the hook text instead of the hook text sitting over plain footage.
 
 ### Structure of a 15–20 second video
 | Part | Length | Content |
 | --- | --- | --- |
 | Opening | 0–3 s | Best clip + hook text |
 | Body | ~10–14 s | 2–4 moments, one replay for the best |
-| End card | 3 s | Logo, call to play together; next session **optional** (leave `nextSession` empty in `config.json` to hide it) |
+| End card | 3 s | Logo splash (below), call to play together; next session **optional** (leave `nextSession` empty in `config.json` to hide it) |
+
+### End card ("logo splash")
+Not a slide — a designed badge moment built around the logo, since it's the one brand asset we
+fully own (section 3: "Never use" bars club crests/typefaces). The logo carries the end card,
+text is secondary:
+
+| Element | Treatment |
+| --- | --- |
+| Backdrop | Radial glow (red→yellow, low opacity) + two thin medallion rings + four short tick accents, centered where the logo sits — `endGlowPng()`. Replaces the old flat background. |
+| Logo | Hero-sized (560 px, up from 420 px), fades in over the first 0.35 s, then holds — not a static drop-in. (A scale-up zoom was tried too, but a time-varying `scale` broke on the older bundled ffmpeg fallback; fade alone works on both.) |
+| Title / subtitle | Fade in after the logo (title at 0.4 s, subtitle at 0.5 s), so the sequence reads logo-first, text-second. |
+
+Only drawn when a logo is configured (`cutoutEffect`-style graceful fallback: no logo → the
+plain flat-background end card, unchanged). Toggling this isn't exposed as a config flag since
+it's cheap (a static pre-rendered backdrop, one small scale/fade animation) and has no failure
+mode like the cutout effect does.
 
 ### Cover (minimalist sport aesthetic)
 Inspired by editorial sports design: one strong photo, lots of empty space, small tracked
@@ -118,6 +173,10 @@ labels, one big condensed title, a single color accent.
 Everything important sits between y 240 and 1680, the centre 3:4 area the Instagram profile
 grid shows. Only the meta line falls outside it, visible when the Reels is opened.
 
+**"Text behind the player" variant:** when `cutoutEffect` succeeds (section 3b), the layout
+changes to a centered title in Archivo Black with the cutout player placed on top, logo/kicker/
+meta line unchanged. Falls back to the layout above on any cutout failure.
+
 ### Captions
 - Option 1: 3–8 words + 1–2 emoji, wordplay if possible.
 - Option 3 invites people to play; it mentions the next session only when one is set.
@@ -128,11 +187,14 @@ grid shows. Only the meta line falls outside it, visible when the Reels is opene
 | Key | What it controls |
 | --- | --- |
 | `font`, `fontSecondary`, `fontFamily` | Bold and secondary font files, and their family name (the cover needs the name) |
+| `fontDisplay`, `fontDisplayFamily` | Poster font + family name for the "text behind the player" title (section 3b) |
 | `coverKicker`, `coverFooter` | Small texts on the cover; `{n}` becomes the number of clips |
 | `colors` | `background`, `text`, `red`, `blue`, `yellow` (ffmpeg hex, e.g. `0xE54644`) |
 | `nextSession` | Schedule on the end card and in caption 3; empty = hidden |
 | `endCardTitle`, `endCardSubtitle`, `replayLabel` | Fixed on-video text (Indonesian, for the audience) |
 | `replaySeconds` | Maximum replay length before slow-mo |
+| `footageLook` | `"vivid"` or `"cinematic"` (section 3) |
+| `cutoutEffect` | `true`/`false` — "text behind the player" on the cover and video opening (section 3b) |
 
 ## 6. Researching graphic design trends
 
