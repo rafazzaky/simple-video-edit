@@ -63,8 +63,6 @@
   "toonDuration": 1.2,
   "toonPosition": 0.15,
   "toonModel": "./models/AnimeGANv2_Hayao.onnx",
-  "replaySeconds": 3,
-  "replayLabel": "REPLAY",
   "endCardTitle": "MAIN BARENG KAMI!",
   "endCardSubtitle": "Mau main mini soccer bareng? Silakan WA ke nomor yang ada di bio",
   "colors": {
@@ -83,8 +81,6 @@
   "fontFamily": "Barlow Condensed",
   "fontDisplay": "./fonts/ArchivoBlack-Regular.ttf",
   "fontDisplayFamily": "Archivo Black",
-  "fontJersey": "./fonts/RussoOne-Regular.ttf",
-  "fontJerseyFamily": "Russo One",
   "fontEndCard": "./fonts/Designer.otf",
   "fontEndCardFamily": "Designer",
   "fontBottomText": "./fonts/Inter-Bold.ttf",
