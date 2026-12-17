@@ -4,13 +4,13 @@ Turns raw mini soccer clips from a Google Drive folder into one ready-to-post In
 with captions and a cover image. Built for **The Blessed Ballers** community
 ([@theblessedballers_jkt](https://instagram.com/theblessedballers_jkt)).
 
-You give it a Drive folder link, answer three questions, and get:
+You give it a Drive folder link, answer a few questions, and get:
 
 | File | What it is |
 | --- | --- |
 | `highlights-<time>.mp4` | Vertical 9:16 video (1080×1920, 30 fps) |
 | `highlights-<time>-cover.jpg` | Designed cover image to pick as the Reels cover |
-| `highlights-<time>.txt` | Hook text, cover title, 3 caption options with hashtags, AI model used and its cost, clips used |
+| `highlights-<time>.txt` | Hook text, cover title, 3 caption options with hashtags, music mood/keyword suggestions for Instagram and TikTok, AI model used and its cost, clips used |
 
 ## What the editor does
 
@@ -19,12 +19,14 @@ You give it a Drive folder link, answer three questions, and get:
 3. Cuts every clip around its key moment. Better moments get more time; the total matches the length you asked for.
 4. Edits the video with ffmpeg:
    - full vertical crop and punchier colors
-   - hook text with a red accent bar over the first 3 seconds
+   - hook text with a red accent bar over the first 3 seconds (glowing in its own color, not a black outline, when it needs to stand out from the footage)
    - short white flash on every cut
    - one slow-mo replay (with zoom and a "REPLAY" tag) for the best moment
+   - optionally, a brief clip or two "goes anime" (AnimeGANv2) for a second or so before the cut
    - community logo in the corner
-   - end card logo splash: radial glow + medallion rings, the logo scales and fades in, then the call to action and (optionally) the next session
-5. Builds the cover: the sharpest frame near the chosen moment, in a minimalist sport layout with title, logo and labels.
+   - optional bottom-center text block (your own lines, Off-White-poster style: Inter, uppercase, curly quotes), visible through the whole video body
+   - end card logo splash: flat background, the logo fades in, then the title and a general join CTA (Designer font) — not a specific schedule, so it never goes stale
+5. Builds the cover: the sharpest frame near the chosen moment, in a minimalist sport layout with title, logo and labels — skipped in favor of the classic layout if the frame's still blurry or the cutout looks like a failed mask.
 
 The full style rules are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md).
 
@@ -91,7 +93,7 @@ frame by frame, which alone can take ~10 minutes per rendered video — normal, 
 node edit.mjs "https://drive.google.com/drive/folders/<folder-id>?usp=sharing"
 ```
 
-It first lists every video in the folder with a number, then asks three questions:
+It first lists every video in the folder with a number, then asks a few questions:
 
 ```
 Found 72 videos:
@@ -107,6 +109,9 @@ AI model (DeepSeek prices from https://api-docs.deepseek.com/quick_start/pricing
   3. Best     ≈ $0.0173  Careful + deepseek-v4-pro rewrites hook, cover title and captions
 Choose 1-3 (Enter = 2) 3
 Catatan untuk AI? (opsional, Enter untuk lewati) final musim ini, lawan FC Garuda
+Teks tambahan di bagian bawah video? Berapa baris? (opsional, Enter = 0) 2
+  Baris 1: Bestindo Sports Center
+  Baris 2: 4 Oktober 2026
 ```
 
 "How many to use?" takes three shapes:
@@ -122,12 +127,18 @@ video — team names, context, what to mention or avoid. It never invents facts 
 so anything not visible in the frames (names, the score, the occasion) only ends up in the
 hook/captions if you say so here. Leave it empty to skip.
 
+The bottom-text question is optional (Enter = 0 lines, nothing shown). When used, it draws
+your own lines bottom-center, visible through the whole video — not just the end card —
+styled after streetwear/cafe posters (Inter, uppercase, curly quotes around each line), e.g.
+a venue + date for the next session.
+
 To skip the questions, pass the answers as arguments:
 
 ```bash
-node edit.mjs "<folder link>" 4 18 3 "final musim ini, lawan FC Garuda"
-node edit.mjs "<folder link>" 3-7 18 3 ""
-node edit.mjs "<folder link>" 1,3,5,8 18 3 ""
+node edit.mjs "<folder link>" 4 18 3 "final musim ini, lawan FC Garuda" "Bestindo Sports Center|4 Oktober 2026"
+node edit.mjs "<folder link>" 3-7 18 3 "" ""
+node edit.mjs "<folder link>" 1,3,5,8 18 3 "" ""
+#                             │       │  │  │                            └ bottom-text lines, "|"-separated (optional, "" to skip)
 #                             │       │  │  └ notes for DeepSeek (optional, "" to skip)
 #                             │       │  └ model: 1 Budget, 2 Careful, 3 Best
 #                             │       └ final length in seconds (at least 3 + 2 per clip)
@@ -142,7 +153,10 @@ DeepSeek cost. A run with 3–6 clips usually takes 1–3 minutes, mostly downlo
 1. Open `ready-to-upload/` and watch the video.
 2. Upload the `.mp4` to Instagram as a Reels. Pick `*-cover.jpg` as the cover (**Edit cover → Add from camera roll**).
 3. Choose one of the three captions from the `.txt` file and adjust it if needed.
-4. Add music in the Instagram app (it handles the licensing; the video has only the original sound).
+4. Add music in the Instagram/TikTok app (it handles the licensing; the video has only the
+   original sound) — the `.txt` file's MUSIC section suggests a mood/genre and search keywords
+   for each platform's own audio picker, not a specific song (trending audio changes too fast to
+   guess reliably).
 5. Optional: upload the three files to a `result` folder in Google Drive as an archive.
 
 ## AI models and cost
@@ -175,17 +189,23 @@ Everything you're likely to change is in [config.json](config.json):
 | `community`, `voice`, `captionExamples` | Who writes the captions and in which voice. Add captions you like to `captionExamples` to steer the style |
 | `bannedPhrases` | Words the AI must never use |
 | `hashtags` | Added under every caption |
-| `nextSession` | Next match schedule, shown on the end card and in caption 3. Leave empty (`""`) to hide it |
-| `endCardTitle`, `endCardSubtitle`, `replayLabel` | Fixed text in the video |
+| `nextSession` | Next match schedule, mentioned in caption 3 only (not on the end card). Leave empty (`""`) to hide it |
+| `endCardTitle`, `endCardSubtitle`, `replayLabel` | Fixed text in the video. `endCardSubtitle` is the end card's join CTA (e.g. "Mau main mini soccer bareng? Silakan WA ke nomor yang ada di bio") — kept general, not a specific schedule, so it doesn't go stale |
 | `coverKicker`, `coverFooter` | Small text on the cover; `{n}` becomes the number of clips |
+| `coverSchedule` | Optional venue/date block on the cover, cafe-post style, see below. `\n`-separated, empty (`""`) to hide |
+| `toonPosition` | Where in the timeline (0–1, fraction of total length) the "goes anime" beat should land; the nearest eligible clip to that point is picked, not a random one |
 | `replaySeconds` | Maximum replay length before slow-mo |
 | `colors` | `background`, `text`, `red`, `blue`, `yellow` as ffmpeg hex (`0xE54644`) |
 | `logo` | Logo file (SVG or PNG) |
 | `font`, `fontSecondary`, `fontFamily` | Bold and secondary font files and their family name |
 | `fontDisplay`, `fontDisplayFamily` | Poster font for the "text behind the player" title, see below |
 | `fontJersey`, `fontJerseyFamily` | Font for the REPLAY tag, styled after European club jersey numbers |
+| `fontEndCard`, `fontEndCardFamily` | Font for the end card and the cover's schedule block (Designer by default — free for personal use, see License notes) |
+| `fontBottomText`, `fontBottomTextFamily` | Font for the optional bottom-center text block (Inter by default), kept distinct from the end-card font |
 | `footageLook` | `"vivid"` (bright/punchy) or `"cinematic"` (football-aesthetic-edit grade, default) |
 | `cutoutEffect` | `true`/`false` — cuts the player out of the cover and video opening to put the title behind them instead of over them (see below) |
+| `cutoutTextLayer` | `"behind"` (default) or `"front"` — put the video opening's hook text behind the player cutout, or on top of everything |
+| `toonEffect`, `toonCount`, `toonDuration`, `toonModel` | The "goes anime" beat, see below |
 | `deepseekPrices` | DeepSeek prices for the cost estimate |
 
 ### "Text behind the player"
@@ -198,11 +218,28 @@ instead of over them:
 - **Cover:** always attempted; one model run on the chosen cover frame.
 - **Video opening:** the first ~3 seconds of the hook clip are cut out frame by frame — noticeably
   slower to render (a model run per frame) — so the player appears to move in front of the hook
-  text instead of the text sitting over plain footage.
+  text instead of the text sitting over plain footage. The backdrop is darkened but not blurred,
+  and the text sits higher up (less likely to land on the player) than the classic hook. If a
+  particular clip's cutout mask comes out messy, set `"cutoutTextLayer": "front"` to draw the
+  text on top of everything instead — it stops depending on the cutout for legibility.
 
 Either one falls back to the plain layout/footage on any failure, so it never breaks a run. Turn
 `cutoutEffect` off in `config.json` to skip it (faster renders, classic layout). Details and the
 reference this was modeled on are in [VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md) section 3b.
+
+### "Goes anime" effect
+
+When `toonEffect` is on (default), the last `toonDuration` seconds (default 1.2s) of
+`toonCount` (default 1) body clips — never the hook, never the clip with the replay — are
+stylized frame by frame with AnimeGANv2 before the cut to the next clip. Runs at half
+resolution for speed, upscaled back. Falls back to the plain clip on any failure.
+
+**License note:** `models/AnimeGANv2_Hayao.onnx` is **non-commercial use only** — see
+[models/AnimeGANv2-LICENSE.txt](models/AnimeGANv2-LICENSE.txt). Fine for this community's
+unmonetized Reels. If you reuse this project somewhere that needs a commercial license, swap
+the model (and update `"toonModel"`) before turning this on. Set `"toonEffect": false` to skip
+it entirely. Details and the alternatives considered are in
+[VISUAL-GUIDELINE.md](VISUAL-GUIDELINE.md) section 3c.
 
 ## Project structure
 
@@ -211,7 +248,9 @@ edit.mjs              the editor (single file)
 config.json           settings
 VISUAL-GUIDELINE.md   style guide for the video and cover, plus how to research design trends
 logo.svg              community logo
-fonts/                Barlow Condensed + Archivo Black + Russo One (SIL Open Font License, see fonts/OFL*.txt)
+fonts/                Barlow Condensed + Archivo Black + Russo One + Inter (SIL Open Font License, see fonts/OFL*.txt)
+                      + Designer (personal-use license, see fonts/LICENSE-Designer.txt)
+models/               AnimeGANv2_Hayao.onnx for the "goes anime" effect (non-commercial license, see models/AnimeGANv2-LICENSE.txt)
 ready-to-upload/      results (not committed)
 ```
 
@@ -236,5 +275,5 @@ ready-to-upload/      results (not committed)
 
 ## License notes
 
-- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt); Archivo Black, © The Archivo Black Project Authors, [SIL Open Font License 1.1](fonts/OFL-ArchivoBlack.txt); Russo One, © Jovanny Lemonad, [SIL Open Font License 1.1](fonts/OFL-RussoOne.txt).
+- Fonts: Barlow Condensed, © The Barlow Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt); Archivo Black, © The Archivo Black Project Authors, [SIL Open Font License 1.1](fonts/OFL-ArchivoBlack.txt); Russo One, © Jovanny Lemonad, [SIL Open Font License 1.1](fonts/OFL-RussoOne.txt); Inter, © The Inter Project Authors, [SIL Open Font License 1.1](fonts/OFL-Inter.txt); Designer, **free for personal use only** (not clearly cleared for commercial use), see [fonts/LICENSE-Designer.txt](fonts/LICENSE-Designer.txt) — fine for this community's unmonetized Reels, contact the author for a commercial license before reusing elsewhere.
 - Logo: © The Blessed Ballers. Not for reuse outside the community.
