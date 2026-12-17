@@ -1,6 +1,6 @@
 // Highlight compilation editor for The Blessed Ballers mini soccer community.
 //
-//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text]
+//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text] [opening quote]
 //       Lists the videos in the folder (access: "Anyone with the link") and picks from them by
 //       [count]: a number ("4") picks that many at random, a range ("3-7") picks those videos in
 //       folder order, a comma list ("1,3,5") picks exactly those, in that order — then merges
@@ -13,11 +13,15 @@
 //       through the clips (not the end card). On the command line, "|"-separate the lines
 //       ("Bestindo Sports Center|4 Oktober 2026"); interactively, you're asked how many lines
 //       and then for each one. Skip with 0 lines or "".
+//       [opening quote], if given at all, skips the interactive prompt: "" auto-picks one live
+//       from Wikiquote, "Some quote|Player Name" uses that text instead ("|" and the name are
+//       both optional — "Some quote" alone shows no attribution line).
 //   node edit.mjs --test
 //       Checks the video pipeline with synthetic clips (no Google Drive, no DeepSeek).
 //
-// Style follows VISUAL-GUIDELINE.md: full vertical 9:16 (center crop), punchier colors, glowing
-// hook text, white flash on every cut, each clip trimmed around its key moment, corner logo,
+// Style follows VISUAL-GUIDELINE.md: full vertical 9:16 (center crop), punchier colors, a real
+// football quote glowing over the opening clip, white flash on every cut, each clip trimmed
+// around its key moment, corner logo,
 // black end card with big logo.
 // DeepSeek looks at frames from every clip to find the key moments, then writes the captions.
 // Logo: put logo.svg (or .png) in this folder, matching "logo" in config.json.
@@ -127,17 +131,140 @@ async function download(file, dir, i) {
   return dest;
 }
 
+// ---------- Opening quote: live from Wikiquote, not AI-written or AI-recalled ----------
+
+// A pool of well-known players to search Wikiquote for — not the quotes themselves (those come
+// live from each player's own Wikiquote page every run). Add/remove names freely; a name with no
+// Wikiquote page, or no sourced quotes on it, is just skipped.
+const QUOTE_PLAYERS = [
+  "Pelé", "Diego Maradona", "Zinedine Zidane", "Johan Cruyff", "Lionel Messi",
+  "Cristiano Ronaldo", "Andrea Pirlo", "Zlatan Ibrahimović", "Thierry Henry", "Ronaldinho",
+  "Xavi Hernández", "Andrés Iniesta", "Franz Beckenbauer", "Michel Platini", "Paolo Maldini",
+  "Roberto Baggio", "Francesco Totti", "David Beckham", "Steven Gerrard", "Frank Lampard",
+  "Didier Drogba", "Kaká", "Luís Figo", "Raúl González", "Carles Puyol", "Iker Casillas",
+  "Gianluigi Buffon", "Marco van Basten", "Rivaldo", "Romário", "Eusébio",
+  "Alfredo Di Stéfano", "Bobby Charlton", "George Best", "Luka Modrić", "Toni Kroos",
+  "Neymar", "Kylian Mbappé", "Xabi Alonso", "Gerd Müller", "Wayne Rooney",
+];
+
+// MediaWiki markup down to plain text: [[w:X|Y]] / [[X|Y]] -> Y, [[X]] -> X, ''italic''/'''bold'''
+// stripped, [url text] -> text, {{templates}} and <!--comments--> dropped.
+function cleanWikitext(s) {
+  return s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\{\{[^{}]*\}\}/g, "")
+    .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, "$1")
+    .replace(/\[https?:\/\/\S+\s+([^\]]+)\]/g, "$1")
+    .replace(/\[https?:\/\/\S+\]/g, "")
+    .replace(/'''?/g, "")
+    .replace(/<[^>]+>/g, "")
+    .trim();
+}
+
+// Fetches `player`'s Wikiquote page and pulls out their OWN quotes with whatever source
+// Wikiquote itself cites — never the "Quotes about <player>" section (that's other people
+// talking about them, not their own words) and never a quote with no source line at all (same
+// standard as the "Unsourced" sections Wikiquote itself calls out). No API key: Wikiquote's
+// MediaWiki API is public, read-only, and free.
+async function fetchPlayerQuotes(player) {
+  const url = `https://en.wikiquote.org/w/api.php?action=parse&page=${encodeURIComponent(player)}` +
+    `&prop=wikitext&redirects=1&format=json`;
+  const res = await fetch(url, { headers: { "User-Agent": "BlessedBallersEditor/1.0 (community highlight video tool)" } });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const wikitext = data?.parse?.wikitext?.["*"];
+  if (!wikitext) return [];
+
+  const quotes = [];
+  let inSection = false, current = null;
+  const flush = () => { if (current) { quotes.push(current); current = null; } };
+  for (const raw of wikitext.split("\n")) {
+    const line = raw.trim();
+    const heading = line.match(/^==\s*(.+?)\s*==$/);
+    if (heading) {
+      flush();
+      const title = heading[1].toLowerCase();
+      inSection = title === "quotes" || title === "attributed";
+      continue;
+    }
+    if (!inSection) continue;
+    if (/^\*\s+/.test(line) && !line.startsWith("**")) {
+      flush();
+      current = { quote: cleanWikitext(line.replace(/^\*\s*/, "")), sourceLines: [] };
+    } else if (line.startsWith("**") && current) {
+      const cleaned = cleanWikitext(line.replace(/^\*+\s*/, ""));
+      if (cleaned) current.sourceLines.push(cleaned);
+    }
+  }
+  flush();
+
+  return quotes
+    .filter((q) => q.quote.length >= 20 && q.quote.length <= 260 && q.sourceLines.length > 0)
+    .map((q) => ({ quote: q.quote, player, source: `Wikiquote (${player}): ${q.sourceLines.join("; ")}` }));
+}
+
+// Tries random, not-yet-tried players until `count` quotes are gathered or the pool runs out —
+// `seen` is shared across "search more" rounds so a fresh batch never repeats a player already
+// shown. A player with a network hiccup, no page, or no usable quotes is just skipped.
+async function gatherQuoteOptions(count, seen) {
+  const pool = QUOTE_PLAYERS.filter((n) => !seen.has(n)).sort(() => Math.random() - 0.5);
+  const picked = [];
+  for (const name of pool) {
+    if (picked.length >= count) break;
+    seen.add(name);
+    try {
+      const qs = await fetchPlayerQuotes(name);
+      if (qs.length) picked.push(qs[Math.floor(Math.random() * qs.length)]);
+    } catch { /* network hiccup: skip this player, try the next one */ }
+  }
+  return picked;
+}
+
+const SEARCH_MORE_WORDS = new Set(["cari lagi", "lagi", "more", "search", "cari"]);
+
+// Interactive picker: shows a few live-fetched quotes, lets the user pick one, ask for a fresh
+// batch ("cari lagi"), or type their own opening line instead of any of the options — falls
+// back to config.json's static "footballQuotes" list if Wikiquote can't be reached at all or
+// the whole pool is exhausted without a usable quote.
+async function pickQuoteInteractive() {
+  const seen = new Set();
+  for (let round = 0; round < 10; round++) {
+    console.log(round === 0 ? "\nMencari quote pesepakbola dari Wikiquote…" : "\nMencari pilihan lain…");
+    let options = [];
+    try {
+      options = await gatherQuoteOptions(4, seen);
+    } catch { options = []; }
+    if (!options.length) break;
+    options.forEach((q, i) => console.log(`  ${i + 1}. "${q.quote}" — ${q.player}`));
+    const ans = (await ask(`Pilih salah satu (1-${options.length}, Enter = 1), ketik "cari lagi" untuk opsi baru, ` +
+      `atau ketik kalimat sendiri untuk input manual: `)).trim();
+    if (ans === "") return options[0];
+    const idx = Number(ans);
+    if (Number.isInteger(idx) && idx >= 1 && idx <= options.length) return options[idx - 1];
+    if (SEARCH_MORE_WORDS.has(ans.toLowerCase())) continue; // fresh batch
+    // Anything else is the user's own opening line, typed directly — not a Wikiquote pick, so
+    // no source to cite and the player name (for the small attribution line) is optional.
+    const player = (await ask('Nama pemain untuk baris kecil di bawahnya? (opsional, Enter untuk kosongkan) ')).trim();
+    return { quote: ans, player, source: "Input manual" };
+  }
+  console.log("  Tidak dapat quote baru dari Wikiquote — pakai daftar cadangan di config.json.");
+  if (!Array.isArray(cfg.footballQuotes) || !cfg.footballQuotes.length) {
+    throw new Error('config.json needs a non-empty "footballQuotes" list (quote/player/source) as a fallback.');
+  }
+  return cfg.footballQuotes[Math.floor(Math.random() * cfg.footballQuotes.length)];
+}
+
 // ---------- DeepSeek: model choice and cost ----------
 
 // Only deepseek-flash can see images, so it always watches the frames. The modes differ in
 // how long it thinks, and whether deepseek-v4-pro (text only, stronger writer) rewrites the
-// hook, cover title and captions from flash's notes.
+// cover title and captions from flash's notes.
 const MODES = [
   { label: "Budget", about: "deepseek-flash watches and writes, short thinking",
     vision: { model: "deepseek-flash", effort: "low" } },
   { label: "Careful", about: "deepseek-flash thinks longer: more accurate moments and cover frame",
     vision: { model: "deepseek-flash", effort: "high" } },
-  { label: "Best", about: "Careful + deepseek-v4-pro rewrites hook, cover title and captions",
+  { label: "Best", about: "Careful + deepseek-v4-pro rewrites cover title and captions",
     vision: { model: "deepseek-flash", effort: "high" }, writer: { model: "deepseek-v4-pro", effort: "high" } },
 ];
 const DEFAULT_MODE = 2;
@@ -789,8 +916,24 @@ function overlayGlowText(g, bgPad, layer, outPad) {
   );
 }
 
+// Draws each of `files` (one line per file) as its own glow layer, composited in sequence onto
+// `bgPad` — a single multi-line drawtext centers the whole block on its widest line but then
+// left-aligns every other line to that same edge instead of centering each one (see
+// bottomText/end2 elsewhere in render() for the same fix), which matters here since a wrapped
+// quote's lines are rarely all the same width. Returns the final pad name (always `outPad`).
+function stackGlowLines(g, label, bgPad, files, fontFile, size, baseY, pitch, color, durSec, extra, outPad) {
+  let pad = bgPad;
+  files.forEach((file, i) => {
+    const layer = pushGlowLayer(g, `${label}${i}`, fontFile, file, size, `(${baseY})+${i}*${pitch}`, color, durSec, extra);
+    const next = i === files.length - 1 ? outPad : `${label}${i}mid`;
+    overlayGlowText(g, pad, layer, next);
+    pad = next;
+  });
+  return pad;
+}
+
 // clips: output of plan() → one video. Returns the expected duration.
-async function render(clips, hook, outFile, bottomLines = []) {
+async function render(clips, quote, outFile, bottomLines = []) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-"));
   // Font and text files live in the work folder so the ffmpeg filters can use relative names
   // (Windows paths with "C:" would need escaping inside a filter).
@@ -798,7 +941,6 @@ async function render(clips, hook, outFile, bottomLines = []) {
   fs.copyFileSync(cfg.fontDisplay, path.join(work, "fontDisplay.ttf"));
   fs.copyFileSync(cfg.fontEndCard, path.join(work, "fontEndCard.ttf"));
   fs.copyFileSync(cfg.fontBottomText, path.join(work, "fontBottomText.ttf"));
-  fs.writeFileSync(path.join(work, "hook.txt"), hook);
   fs.writeFileSync(path.join(work, "end1.txt"), cfg.endCardTitle);
   const { background, text: ink, blue } = cfg.colors;
   // Everything sits below the top 15% and above the bottom 20% (covered by Instagram's UI).
@@ -821,16 +963,41 @@ async function render(clips, hook, outFile, bottomLines = []) {
   // seconds frame by frame so the hook text can sit behind them. Falls back to the plain
   // hook-over-footage opening below on any failure (slow model, no suitable frame, etc.).
   const intro = await prepareIntroCutout(clips[0], work);
-  // Sized to the actual hook content (measured, not estimated — a per-character guess
-  // undershot at least once in practice) so it can never run off the 1080px-wide canvas.
+  // Opening text: a real, attributed football quote (picked in main() from a small curated,
+  // source-checked list — not AI-generated, so there's no risk of a misquote or a made-up
+  // attribution) instead of AI-written hook copy. It wraps the same way the end-card CTA does
+  // (wrapAndFitText) since a real quote can run well past the old short hook's 2-line/
+  // 14-character limit; the attribution line sits right below it, in its own smaller size.
   // Measured against the font files already copied into `work` above (fontDisplay.ttf etc.),
   // NOT the original cfg.font* paths: measureTextWidth's ffmpeg subprocess runs with cwd=work,
   // so a repo-relative path like "./fonts/Designer.otf" can't be found there and ffmpeg quietly
   // substitutes a different font — the measurement would then fit a font nobody actually draws
   // with, letting the real (and differently-sized) glyphs overflow anyway.
-  const hookLines = hook.split("\n").map((l) => l.trim()).filter(Boolean);
-  const posterSize = await fitTextSize(hookLines, "fontDisplay.ttf", 170, 950, work);
-  const classicHookSize = await fitTextSize(hookLines, "font.ttf", 120, 950, work);
+  // The attribution line is optional: a manually-typed opening line (see pickQuoteInteractive())
+  // doesn't have to name anyone, unlike a real Wikiquote-sourced quote. Uppercased for display
+  // only (matches the rest of the on-video text's all-caps style) — main()'s .txt file keeps the
+  // natural case, since that's the actual record of what was said/sourced.
+  const hasPlayer = Boolean(quote.player && quote.player.trim());
+  const playerLine = hasPlayer ? `- ${quote.player.toUpperCase()}` : "";
+  const quoteUpper = quote.quote.toUpperCase();
+  // Floor left at wrapAndFitText's own default (36): a higher floor here once left a 3rd line of
+  // a long quote stuck at a size that still overflowed 950px under Archivo Black (a notably wide
+  // font) — wrapAndFitText gives up and returns its best effort once maxLines is reached, so the
+  // floor has to be low enough to actually reach a fit, not just low enough to look reasonable.
+  // maxLines raised to 5 (from the default 3, still used for the shorter end-card CTA): a real
+  // quote can run much longer than that CTA ever does, and there's plenty of vertical room below
+  // the hook position before the bottom-20% safe boundary even at 5 lines plus the attribution.
+  const { lines: quotePosterLines, size: posterSize } =
+    await wrapAndFitText(quoteUpper, "fontDisplay.ttf", 150, 950, work, undefined, 5);
+  const { lines: quoteClassicLines, size: classicHookSize } =
+    await wrapAndFitText(quoteUpper, "font.ttf", 110, 950, work, undefined, 5);
+  const playerPosterSize = hasPlayer ? await fitTextSize([playerLine], "fontDisplay.ttf", 46, 850, work, 26) : 0;
+  const playerClassicSize = hasPlayer ? await fitTextSize([playerLine], "font.ttf", 38, 850, work, 22) : 0;
+  const posterPitch = Math.round(posterSize * 1.3);
+  const classicPitch = Math.round(classicHookSize * 1.3);
+  quotePosterLines.forEach((l, i) => fs.writeFileSync(path.join(work, `quotePoster${i}.txt`), l));
+  quoteClassicLines.forEach((l, i) => fs.writeFileSync(path.join(work, `quoteClassic${i}.txt`), l));
+  if (hasPlayer) fs.writeFileSync(path.join(work, "player.txt"), playerLine);
   const hookColor = intro ? await pickHookColor(clips[0], intro.introSec) : ink;
   // Same idea for the end-card text, measured against its own font.
   const end1Size = await fitTextSize([cfg.endCardTitle], "fontEndCard.ttf", 100, 900, work);
@@ -901,14 +1068,31 @@ async function render(clips, hook, outFile, bottomLines = []) {
         `[baseIntro]trim=start=0:end=${introSec.toFixed(3)},setpts=PTS-STARTPTS,${INTRO_BG_GRADE}[bgi]`,
         `[${introIdx}:v]format=rgba[cuti]`,
       );
-      const introLayer = pushGlowLayer(g, "introtxt", "fontDisplay.ttf", "hook.txt", posterSize, textY, hookColor, introSec.toFixed(3));
+      const introQuoteFiles = quotePosterLines.map((_, i) => `quotePoster${i}.txt`);
+      const introPlayerY = `(${textY})+${introQuoteFiles.length}*${posterPitch}+16`;
       if (front) {
         // front: cutout composited first, glowing text drawn last on top of everything.
         g.push(`[bgi][cuti]overlay=format=auto,fps=30[v0pre]`);
-        overlayGlowText(g, "v0pre", introLayer, "v0a");
+        const afterQuote = stackGlowLines(g, "introq", "v0pre", introQuoteFiles, "fontDisplay.ttf",
+          posterSize, textY, posterPitch, hookColor, introSec.toFixed(3), "", "introqdone");
+        if (hasPlayer) {
+          const playerLayer = pushGlowLayer(g, "introp", "fontDisplay.ttf", "player.txt", playerPosterSize,
+            introPlayerY, hookColor, introSec.toFixed(3));
+          overlayGlowText(g, afterQuote, playerLayer, "v0a");
+        } else {
+          g.push(`[${afterQuote}]null[v0a]`);
+        }
       } else {
         // behind: glowing text composited onto the backdrop first, cutout on top of that.
-        overlayGlowText(g, "bgi", introLayer, "bgitext");
+        const afterQuote = stackGlowLines(g, "introq", "bgi", introQuoteFiles, "fontDisplay.ttf",
+          posterSize, textY, posterPitch, hookColor, introSec.toFixed(3), "", "introqdone");
+        if (hasPlayer) {
+          const playerLayer = pushGlowLayer(g, "introp", "fontDisplay.ttf", "player.txt", playerPosterSize,
+            introPlayerY, hookColor, introSec.toFixed(3));
+          overlayGlowText(g, afterQuote, playerLayer, "bgitext");
+        } else {
+          g.push(`[${afterQuote}]null[bgitext]`);
+        }
         g.push(`[bgitext][cuti]overlay=format=auto,fps=30[v0a]`);
       }
       g.push(
@@ -920,10 +1104,19 @@ async function render(clips, hook, outFile, bottomLines = []) {
       n += 2;
     } else {
       g.push(`[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,fps=30[base0]`);
-      // Hook: glowing text fading in over 0.25 s, shown for 3 seconds.
-      const hookLayer = pushGlowLayer(g, "hook0", "font.ttf", "hook.txt", classicHookSize, "h*0.18", ink,
-        c.take.toFixed(3), ":alpha='min(1,t/0.25)':enable='lt(t,3)'");
-      overlayGlowText(g, "base0", hookLayer, "v0");
+      // Quote: glowing text fading in over 0.25 s, shown for 3 seconds. The attribution line
+      // sits right below it, smaller.
+      const classicExtra = ":alpha='min(1,t/0.25)':enable='lt(t,3)'";
+      const classicQuoteFiles = quoteClassicLines.map((_, i) => `quoteClassic${i}.txt`);
+      const afterQuote = stackGlowLines(g, "q0", "base0", classicQuoteFiles, "font.ttf", classicHookSize,
+        "h*0.18", classicPitch, ink, c.take.toFixed(3), classicExtra, "q0done");
+      if (hasPlayer) {
+        const playerLayer = pushGlowLayer(g, "p0", "font.ttf", "player.txt", playerClassicSize,
+          `(h*0.18)+${classicQuoteFiles.length}*${classicPitch}+16`, ink, c.take.toFixed(3), classicExtra);
+        overlayGlowText(g, afterQuote, playerLayer, "v0");
+      } else {
+        g.push(`[${afterQuote}]null[v0]`);
+      }
       g.push(`${audio0}[a0]`);
       segs += `[v0][a0]`;
       n++;
@@ -1074,9 +1267,21 @@ async function ask(question) {
   return (value ?? "").trim();
 }
 
-async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
+// Non-interactive quote pick (quoteArg given on the CLI): one live Wikiquote fetch, no prompt,
+// same static-list fallback as the interactive picker.
+async function pickQuoteAuto() {
+  let options = [];
+  try { options = await gatherQuoteOptions(1, new Set()); } catch { options = []; }
+  if (options.length) return options[0];
+  if (!Array.isArray(cfg.footballQuotes) || !cfg.footballQuotes.length) {
+    throw new Error('config.json needs a non-empty "footballQuotes" list (quote/player/source) as a fallback.');
+  }
+  return cfg.footballQuotes[Math.floor(Math.random() * cfg.footballQuotes.length)];
+}
+
+async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg, quoteArg) {
   const folderId = link?.match(/\/folders\/([\w-]{20,})/)?.[1];
-  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text]');
+  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text] [opening quote]');
   if (!process.env.DEEPSEEK_API_KEY) throw new Error("DEEPSEEK_API_KEY is not set.");
 
   const videos = await listVideos(folderId);
@@ -1102,6 +1307,21 @@ async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
     if (!Number.isInteger(n) || n < 0) throw new Error("Jumlah baris teks tambahan harus angka 0 atau lebih.");
     bottomLines = [];
     for (let i = 0; i < n; i++) bottomLines.push((await ask(`  Baris ${i + 1}: `)).trim());
+  }
+  // Opening text: a real football quote, fetched live from Wikiquote (not AI-written or
+  // AI-recalled, so there's no risk of a misquote or a made-up attribution) — see
+  // pickQuoteInteractive()/pickQuoteAuto(). quoteArg (CLI use) skips the prompt: "" auto-picks
+  // one, "text|Player" uses that text manually (player optional, "|" to omit it).
+  let quote;
+  if (quoteArg !== undefined) {
+    if (quoteArg) {
+      const [text, player] = quoteArg.split("|");
+      quote = { quote: text.trim(), player: (player ?? "").trim(), source: "Input manual" };
+    } else {
+      quote = await pickQuoteAuto();
+    }
+  } else {
+    quote = await pickQuoteInteractive();
   }
   rl?.close();
 
@@ -1138,7 +1358,7 @@ async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
   const outVideo = path.join(cfg.outputDir, `${base}.mp4`);
   const outText = path.join(cfg.outputDir, `${base}.txt`);
   const outCover = path.join(cfg.outputDir, `${base}-cover.jpg`);
-  const total = await render(clips, copy.hook, outVideo, bottomLines);
+  const total = await render(clips, quote, outVideo, bottomLines);
 
   step(4);
   await saveCover(clips, copy.cover, outCover);
@@ -1147,7 +1367,8 @@ async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
     ? `\n\nMUSIC (add in the Instagram/TikTok app, search in its own audio picker — a specific ` +
       `song isn't suggested here since trending audio changes too fast to guess reliably):\n${copy.music}`
     : "";
-  fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}${music}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
+  const attribution = quote.player && quote.player.trim() ? `\n- ${quote.player}` : "";
+  fs.writeFileSync(outText, `TEXT ON VIDEO:\n"${quote.quote}"${attribution}\n(Source: ${quote.source})\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}${music}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
   fs.rmSync(work, { recursive: true, force: true });
 
   console.log(`\n✔ Done in ${fmtDuration(Date.now() - runStart)} (video is ${fmt(total)}s). ` +
@@ -1186,7 +1407,12 @@ async function selfTest() {
       assert.ok(c.start >= 0 && c.start + c.take <= c.dur + 1e-9, "the trim must stay inside the clip");
       assert.ok(c.moment >= c.start && c.moment <= c.start + c.take, "the moment must be inside the trim");
     }
-    const expected = await render(clips, "GOL APA INI\nBARUSAN?!", out, ["Bestindo Sports Center", "4 Oktober 2026"]);
+    // No player on the 8s pass, one on the 20s pass — exercises both the with- and
+    // without-attribution render paths (manual input can omit the player entirely).
+    const testQuote = target === 8
+      ? { quote: "A good football team should be like a complete orchestra.", player: "", source: "Input manual" }
+      : { quote: "Playing football is very simple, but playing simple football is the hardest thing there is.", player: "Johan Cruyff" };
+    const expected = await render(clips, testQuote, out, ["Bestindo Sports Center", "4 Oktober 2026"]);
     const got = await probe(out);
     const meta = JSON.parse(await ff("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets",
       "-show_entries", "stream=width,height,nb_read_packets", "-of", "json", out])).streams[0];
@@ -1210,7 +1436,7 @@ async function selfTest() {
 
 try {
   if (process.argv[2] === "--test") await selfTest();
-  else await main(...process.argv.slice(2, 8));
+  else await main(...process.argv.slice(2, 9));
 } catch (e) {
   rl?.close();
   console.error(`✖ ${e.message}`);
