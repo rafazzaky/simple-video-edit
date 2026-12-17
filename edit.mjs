@@ -158,6 +158,12 @@ function estimateUsd(mode, frameCount) {
 
 const usdText = (x) => `$${x.toFixed(4)}`;
 
+// Milliseconds to "1m 20s" / "45s", for progress ETAs.
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
 async function askMode(frameCount, arg) {
   const p = cfg.deepseekPrices;
   const list = MODES.map((m, i) =>
@@ -386,10 +392,18 @@ async function prepareIntroCutout(clip, work) {
       "-i", clip.file, "-vf", `${FILL},${GRADE},fps=30`, path.join(dir, "f%04d.png")]);
     const frames = fs.readdirSync(dir).filter((f) => f.endsWith(".png")).sort();
     if (!frames.length) return null;
-    console.log(`✂ Cutting out the player for the intro (${frames.length} frames, this takes a while)…`);
+    console.log(`✂ Cutting the player out of the intro, frame by frame (${frames.length} frames; ` +
+      `each one is a separate AI pass, so this is the slowest step — typically several minutes)…`);
+    const start = Date.now();
     for (const [i, f] of frames.entries()) {
       await removeBg(path.join(dir, f), path.join(dir, f), "small");
-      if ((i + 1) % 10 === 0 || i === frames.length - 1) console.log(`  ${i + 1}/${frames.length}`);
+      const done = i + 1;
+      if (done % 10 === 0 || done === frames.length) {
+        const elapsedMs = Date.now() - start;
+        const etaMs = (elapsedMs / done) * (frames.length - done);
+        const eta = done === frames.length ? "" : `, ~${fmtDuration(etaMs)} left`;
+        console.log(`  ${done}/${frames.length} (${fmtDuration(elapsedMs)} elapsed${eta})`);
+      }
     }
     return { dir, introSec: frames.length / 30 };
   } catch (e) {
@@ -780,36 +794,49 @@ async function main(link, countArg, secArg, modeArg, notesArg) {
   rl?.close();
 
   console.log(`${random ? "🎲 Randomly picked" : "📋 Using"}:\n${picked.map((f) => `   - ${f.name}`).join("\n")}`);
+  const runStart = Date.now();
+  const willCutout = cfg.cutoutEffect && cfg.logo && fs.existsSync(cfg.logo);
+  const steps = ["Download clips", "Find key moments & write captions", "Render video", "Build cover"];
+  const step = (n) => console.log(`\n[${n}/${steps.length}] ${steps[n - 1]}…`);
+
+  step(1);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-clips-"));
   const raw = [];
   for (const [i, f] of picked.entries()) {
-    console.log(`⬇ ${f.name}`);
+    console.log(`  ⬇ (${i + 1}/${picked.length}) ${f.name}`);
     const file = await download(f, work, i);
     raw.push({ file, name: f.name, ...(await probe(file)) });
   }
-  console.log(`👀 Finding key moments and writing captions (${mode.label})…`);
+
+  step(2);
+  console.log(`  Model: ${mode.label}`);
   const copy = await analyze(raw, await extractFrames(raw, work), mode, notes);
-  console.log(`💵 DeepSeek cost for this video: ${usdText(copy.usd)}`);
+  console.log(`  💵 DeepSeek cost for this video: ${usdText(copy.usd)}`);
   const clips = plan(raw, target);
   const fmt = (s) => s.toFixed(1);
   for (const [i, c] of clips.entries()) {
-    console.log(`⏱ Clip ${i + 1}: ${fmt(c.start)}s–${fmt(c.start + c.take)}s (moment at ${fmt(c.moment)}s, score ${c.score}/5)` +
+    console.log(`  ⏱ Clip ${i + 1}: ${fmt(c.start)}s–${fmt(c.start + c.take)}s (moment at ${fmt(c.moment)}s, score ${c.score}/5)` +
       (c.rep ? ` + ${fmt(c.rep * 2)}s slow-mo replay` : ""));
   }
 
-  console.log("🎬 Merging and editing the video…");
+  step(3);
+  if (willCutout) console.log(`  The video opening cuts the player out frame by frame (see below) — ` +
+    `this step alone is usually the slowest part of the whole run.`);
   const base = `highlights-${new Date().toLocaleString("sv-SE").slice(0, 19).replace(/\D/g, "")}`;
   fs.mkdirSync(cfg.outputDir, { recursive: true });
   const outVideo = path.join(cfg.outputDir, `${base}.mp4`);
   const outText = path.join(cfg.outputDir, `${base}.txt`);
   const outCover = path.join(cfg.outputDir, `${base}-cover.jpg`);
   const total = await render(clips, copy.hook, outVideo);
+
+  step(4);
   await saveCover(clips, copy.cover, outCover);
   const options = copy.captions.map((c, i) => `=== OPTION ${i + 1} ===\n${c}\n\n${cfg.hashtags}`).join("\n\n");
   fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
   fs.rmSync(work, { recursive: true, force: true });
 
-  console.log(`✔ Done (${fmt(total)}s). Upload these files to the "result" folder in Google Drive:\n` +
+  console.log(`\n✔ Done in ${fmtDuration(Date.now() - runStart)} (video is ${fmt(total)}s). ` +
+    `Upload these files to the "result" folder in Google Drive:\n` +
     `  ${path.resolve(outVideo)}\n  ${path.resolve(outText)}\n  ${path.resolve(outCover)} (cover, pick it as the Reels cover)`);
 }
 
