@@ -1,6 +1,6 @@
 // Highlight compilation editor for The Blessed Ballers mini soccer community.
 //
-//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes]
+//   node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text]
 //       Lists the videos in the folder (access: "Anyone with the link") and picks from them by
 //       [count]: a number ("4") picks that many at random, a range ("3-7") picks those videos in
 //       folder order, a comma list ("1,3,5") picks exactly those, in that order — then merges
@@ -9,6 +9,10 @@
 //       estimated DeepSeek cost of every option; the actual cost is printed at the end.
 //       [notes] is free text sent to DeepSeek as facts/instructions for this video (team
 //       names, context, what to avoid...). Optional, skip with Enter or "".
+//       [bottom text] is an optional small text block (e.g. venue + date) shown bottom-center
+//       through the clips (not the end card). On the command line, "|"-separate the lines
+//       ("Bestindo Sports Center|4 Oktober 2026"); interactively, you're asked how many lines
+//       and then for each one. Skip with 0 lines or "".
 //   node edit.mjs --test
 //       Checks the video pipeline with synthetic clips (no Google Drive, no DeepSeek).
 //
@@ -22,6 +26,8 @@
 // bundled (older, no blurdetect) build from npm is used automatically.
 import { Resvg } from "@resvg/resvg-js";
 import { removeBackground } from "@imgly/background-removal-node";
+import * as ort from "onnxruntime-node";
+import sharp from "sharp";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import ffprobeInstaller from "@ffprobe-installer/ffprobe";
 import { execFile, execFileSync } from "node:child_process";
@@ -72,6 +78,10 @@ const LOOKS = {
 };
 const GRADE = LOOKS[cfg.footageLook] || LOOKS.vivid;
 const FILL = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1`;
+// Backdrop for the intro poster text: a mild darken only — no blur. A blurred backdrop read as
+// "a mush of pixels" rather than footage; the rest of the frame (the player included) should
+// stay sharp, with the text legible through its own outline/shadow instead of a smeared scene.
+const INTRO_BG_GRADE = "eq=contrast=1.05:brightness=-0.12:saturation=0.85";
 const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
 
 async function ff(bin, args, cwd) {
@@ -209,14 +219,23 @@ Write the hook, cover title and captions in Indonesian.
 
 Rules so it does not read like AI writing:
 - Only describe what is actually visible in the frames or stated in the notes and hints. Never invent player names, scores or events.
-- Short, specific sentences. No generic hype words. Never use these phrases: ${cfg.bannedPhrases.join(", ")}.
-- At most 2 emoji per caption. No hashtags (they are added automatically).
-- Do not open with a cliché rhetorical question like "Siapa yang setuju?" or "Pernah ngerasain...?".`;
+- This is a friendly community match, not a conflict. Words like "ribut", "baku hantam", "berantem", "rusuh" or "tawuran" read as an actual fight even when you mean "intense/chaotic in a fun way" — describe the game action itself (a scramble for the ball, a messy goalmouth moment, a near-miss) instead of a word that implies a real fight broke out.
+- Write like you're talking straight to a friend, not a brochure, press release, or a literal translation from English. Vary the rhythm: a 1-3 word fragment is fine, don't force every line into the same shape.
+- Replace empty adjectives (cepat, mudah, terbaik, canggih, seru) with a concrete detail that's actually visible instead of just asserting it.
+- Don't force slang ("gue/lo", "guys", stacked "-nya") unless the voice above already calls for it — everyday, semi-casual Jakarta Indonesian is the default.
+- No generic hype words, no forced three-point symmetric lists. Never use these words/phrases, in Indonesian or English: ${cfg.bannedPhrases.join(", ")}.
+- At most 2 emoji per caption, no stacked exclamation marks. No hashtags (they are added automatically).
+- Do not open with a cliché rhetorical question like "Siapa yang setuju?" or "Pernah ngerasain...?".
+- Before answering, say each line to yourself the way you'd say it out loud to a friend — if a line sounds stiff or translated, rewrite it.`;
 }
 
 const HOOK_SPEC = `- hook: big text over the first 3 seconds. 2-6 words, at most 2 lines separated by "\\n", each line at most 14 characters. No emoji. Make people stop scrolling.`;
 const TITLE_SPEC = `2-4 words in Indonesian that tell what the video is about, based only on what is visible. It is printed on the cover photo, so it must also fit what that photo shows. At most 2 lines separated by "\\n", each line at most 12 characters. No emoji. Must differ from the hook.`;
 const captionSpec = () => `- captions: exactly 3 options with different angles: (1) very short, 3-8 words plus 1-2 emoji, wordplay if it fits, (2) proud of the moments, 1-2 sentences, (3) an invite to play together${cfg.nextSession ? " that mentions the next session" : ""}, 1-3 sentences.`;
+// Not a specific song title: trending audio changes too fast for a model to guess reliably, and
+// a stale/wrong specific recommendation is worse than none. A mood + search keywords is durable
+// advice (Reels/TikTok's own audio pickers are the actual up-to-date source).
+const MUSIC_SPEC = `- music: in Indonesian, one short phrase for the mood/genre/tempo that fits this video (e.g. "upbeat, energik, build-up ke drop" or "santai, ringan, nostalgic"), then 2-3 search keywords (Indonesian or English, whichever people actually search) to type into Instagram's or TikTok's own audio picker to find a matching trending sound right now — not a specific song title.`;
 
 const visionPrompt = () => `${persona()}
 
@@ -226,9 +245,10 @@ JSON fields:
 ${HOOK_SPEC}
 - cover: {"clip", "second", "title"} for the Reels cover image. Pick the labeled frame that works best as a cover: sharp, players large and clearly visible, faces or a celebration if possible, never a blurry or empty wide shot. "title" = ${TITLE_SPEC}
 ${captionSpec()}
+${MUSIC_SPEC}
 
 Answer with JSON only, shaped like this example:
-{"moments": [{"clip": 1, "second": 8.5, "score": 4}, {"clip": 2, "second": 3, "score": 2}], "notes": ["...", "..."], "hook": "SABTU KEMARIN\\nRAME BANGET", "cover": {"clip": 1, "second": 9.2, "title": "SABTU\\nPENUH GOL"}, "captions": ["...", "...", "..."]}`;
+{"moments": [{"clip": 1, "second": 8.5, "score": 4}, {"clip": 2, "second": 3, "score": 2}], "notes": ["...", "..."], "hook": "SABTU KEMARIN\\nRAME BANGET", "cover": {"clip": 1, "second": 9.2, "title": "SABTU\\nPENUH GOL"}, "captions": ["...", "...", "..."], "music": "Upbeat, energik, build-up ke drop. Coba cari: \\"sports hype\\", \\"football edit\\", \\"energetic beat drop\\"."}`;
 
 const writerPrompt = () => `${persona()}
 
@@ -272,6 +292,7 @@ async function analyze(clips, frames, mode, adminNotes) {
     title: isText(out.cover?.title) ? out.cover.title : out.hook,
   };
   let { hook, captions } = out, usd = seen.usd;
+  const music = isText(out.music) ? out.music : "";
 
   if (mode.writer) {
     const notes = (Array.isArray(out.notes) ? out.notes : []).map((n, i) => `${i + 1}. ${n}`).join("\n");
@@ -286,7 +307,7 @@ async function analyze(clips, frames, mode, adminNotes) {
     if (Array.isArray(wrote.out.captions) && wrote.out.captions.length) captions = wrote.out.captions;
     usd += wrote.usd;
   }
-  return { hook: hook.toUpperCase(), captions, cover: { ...cover, title: cover.title.toUpperCase() }, usd };
+  return { hook: hook.toUpperCase(), captions, cover: { ...cover, title: cover.title.toUpperCase() }, usd, music };
 }
 
 
@@ -336,6 +357,9 @@ async function extractFrames(clips, dir) {
 // Sharpest moment within ±0.75 s of `t` (ffmpeg blurdetect: lower = sharper). DeepSeek's pick
 // comes from a frame a few seconds apart from its neighbours, and phone footage is often
 // motion-blurred, so we look around it for the cleanest frame.
+// Returns { t, blur }: blur is blurdetect's score at that frame (lower = sharper), or null when
+// blurdetect isn't available on this ffmpeg build — callers that gate on blur should treat null
+// as "unknown, don't block on it" rather than as "sharp".
 async function sharpestNear(c, t) {
   const from = clamp(t - 0.75, 0, Math.max(0, c.dur - 1.5));
   let log;
@@ -345,7 +369,7 @@ async function sharpestNear(c, t) {
   } catch (e) {
     // Some ffmpeg builds don't have blurdetect; skip the sharpness refinement rather than fail.
     if (!/No such filter: 'blurdetect'/.test(e.message)) throw e;
-    return clamp(t, 0, c.dur - 0.1);
+    return { t: clamp(t, 0, c.dur - 0.1), blur: null };
   }
   let best = { t: clamp(t, 0, c.dur - 0.1), blur: Infinity }, at = 0;
   for (const line of log.split("\n")) {
@@ -353,7 +377,7 @@ async function sharpestNear(c, t) {
     if (pts) at = Number(pts[1]);
     if (blur && Number(blur[1]) < best.blur) best = { t: from + at, blur: Number(blur[1]) };
   }
-  return best.t;
+  return best;
 }
 
 // ---------- subject cutout ("text behind the player" look) ----------
@@ -374,6 +398,20 @@ async function cutout(file, outFile, model) {
   } catch (e) {
     console.log(`ℹ Cutout skipped (${e.message}).`);
     return null;
+  }
+}
+
+// A failed/garbage segmentation typically comes out nearly empty or nearly solid (the model
+// found "everything" or "nothing"). Used to keep bad masks off the cover — see saveCover().
+async function maskCoverageOk(file) {
+  try {
+    const { data } = await sharp(file).ensureAlpha().extractChannel(3).raw().toBuffer({ resolveWithObject: true });
+    let opaque = 0;
+    for (const v of data) if (v > 20) opaque++;
+    const ratio = opaque / data.length;
+    return ratio > 0.02 && ratio < 0.8;
+  } catch {
+    return true; // can't tell: don't block the cover on a measurement failure
   }
 }
 
@@ -412,12 +450,101 @@ async function prepareIntroCutout(clip, work) {
   }
 }
 
+// Picks white, yellow or blue (the logo's own palette) for the intro poster text, based on how
+// bright the graded/blurred backdrop actually is — so it reads well against this specific
+// footage instead of always being the same fixed color. Defaults to white on any failure.
+async function pickHookColor(clip, sec) {
+  try {
+    const log = await ff("ffmpeg", ["-v", "error", "-ss", clip.start.toFixed(3), "-t", sec.toFixed(3),
+      "-i", clip.file, "-vf", `${FILL},${GRADE},${INTRO_BG_GRADE},signalstats,metadata=print:file=-`,
+      "-f", "null", "-"]);
+    const vals = [...log.matchAll(/lavfi\.signalstats\.YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
+    if (!vals.length) return cfg.colors.text;
+    const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
+    return avg > 140 ? cfg.colors.blue : avg > 70 ? cfg.colors.yellow : cfg.colors.text;
+  } catch {
+    return cfg.colors.text;
+  }
+}
+
+// ---------- toon effect (AnimeGANv2) ----------
+//
+// cfg.toonModel (AnimeGANv2, Hayao/Ghibli style) is licensed for non-commercial use only — see
+// models/AnimeGANv2-LICENSE.txt. Fine for this community's non-commercial Reels; swap the model
+// (and update this note) before using this project somewhere that needs a commercial license.
+const TOON_W = 544, TOON_H = 960; // half-res: plenty for a stylized effect, ~4x faster than full-res
+let toonSession;
+async function getToonSession() {
+  toonSession ??= await ort.InferenceSession.create(path.resolve(cfg.toonModel));
+  return toonSession;
+}
+
+// Runs one frame through AnimeGANv2 (NHWC float32, normalized to [-1,1] in and out — see the
+// model's own convention) and overwrites it in place, upscaled back to full frame size.
+async function toonFrame(file) {
+  const session = await getToonSession();
+  const { data } = await sharp(file).resize(TOON_W, TOON_H).toColorspace("srgb").raw()
+    .toBuffer({ resolveWithObject: true });
+  const input = new Float32Array(TOON_W * TOON_H * 3);
+  for (let i = 0; i < input.length; i++) input[i] = data[i] / 127.5 - 1;
+  const out = await session.run({ "generator_input:0": new ort.Tensor("float32", input, [1, TOON_H, TOON_W, 3]) });
+  const outData = out["generator/G_MODEL/out_layer/Tanh:0"].data;
+  const outBuf = Buffer.alloc(TOON_W * TOON_H * 3);
+  for (let i = 0; i < outBuf.length; i++) outBuf[i] = clamp(Math.round((outData[i] + 1) * 127.5), 0, 255);
+  await sharp(outBuf, { raw: { width: TOON_W, height: TOON_H, channels: 3 } })
+    .resize(W, H).png().toFile(file);
+}
+
+// Stylizes the last cfg.toonDuration seconds of a clip into anime-style art, frame by frame, so
+// the video can briefly "go anime" before the cut to the next clip. Mirrors
+// prepareIntroCutout's shape (frame extraction -> per-frame model pass -> PNG sequence) and the
+// same graceful-fallback contract: null on any failure or when cfg.toonEffect is off, and
+// render() then just uses the clip's footage unchanged for that window.
+async function prepareToon(clip, work) {
+  if (!cfg.toonEffect) return null;
+  const sec = Math.min(cfg.toonDuration, clip.take);
+  if (sec < 0.5) return null;
+  try {
+    const dir = fs.mkdtempSync(path.join(work, "toon-"));
+    const from = clip.take - sec;
+    await ff("ffmpeg", ["-v", "error", "-y", "-ss", (clip.start + from).toFixed(3), "-t", sec.toFixed(3),
+      "-i", clip.file, "-vf", `${FILL},${GRADE},fps=30`, path.join(dir, "f%04d.png")]);
+    const frames = fs.readdirSync(dir).filter((f) => f.endsWith(".png")).sort();
+    if (!frames.length) return null;
+    console.log(`🎨 Turning the last ${sec.toFixed(1)}s of a clip into anime-style art (${frames.length} frames)…`);
+    const start = Date.now();
+    for (const [i, f] of frames.entries()) {
+      await toonFrame(path.join(dir, f));
+      const done = i + 1;
+      if (done % 10 === 0 || done === frames.length) {
+        const elapsedMs = Date.now() - start;
+        const eta = done === frames.length ? "" : `, ~${fmtDuration((elapsedMs / done) * (frames.length - done))} left`;
+        console.log(`  ${done}/${frames.length} (${fmtDuration(elapsedMs)} elapsed${eta})`);
+      }
+    }
+    return { dir, sec: frames.length / 30 };
+  } catch (e) {
+    console.log(`ℹ Toon effect skipped (${e.message}).`);
+    return null;
+  }
+}
+
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // Minimalist sport cover (see VISUAL-GUIDELINE.md): sharp photo in a darker cinematic grade,
 // soft gradients, small logo + community name at the top, kicker, red rule and a big
 // left-aligned title at the bottom, short meta line. All key text sits inside the centre 3:4
 // area that the Instagram profile grid shows (y 240-1680).
+// Optional venue/date block, styled after the clean, minimal-sans look of trendy Jakarta cafe
+// Instagram posts: Inter, no stroke, small, left-aligned, sitting between the title and the
+// meta line. Empty cfg.coverSchedule (the default is set) hides it entirely.
+const scheduleBlock = (t, ink) => cfg.coverSchedule
+  ? cfg.coverSchedule.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2)
+    .map((l, i) => t(80, 1655 + i * 40, i === 0 ? 650 : 450, 34,
+      `letter-spacing="0.2" fill="${ink}" fill-opacity="${i === 0 ? 1 : 0.75}"`, l, cfg.fontEndCardFamily))
+    .join("\n  ")
+  : "";
+
 function coverOverlay(title, clipCount) {
   const lines = title.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2);
   const size = Math.min(180, Math.floor(920 / (Math.max(...lines.map((l) => l.length)) * 0.47)));
@@ -430,24 +557,29 @@ function coverOverlay(title, clipCount) {
   const logo = hasLogo
     ? `<image x="80" y="262" width="88" height="88" xlink:href="data:image/${/\.svg$/i.test(cfg.logo) ? "svg+xml" : "png"};base64,${fs.readFileSync(cfg.logo).toString("base64")}"/>`
     : "";
-  const t = (x, y, weight, size, extra, s) =>
-    `<text x="${x}" y="${y}" font-family="${cfg.fontFamily}" font-weight="${weight}" font-size="${size}" ${extra}>${xml(s)}</text>`;
+  const t = (x, y, weight, size, extra, s, family = cfg.fontFamily) =>
+    `<text x="${x}" y="${y}" font-family="${family}" font-weight="${weight}" font-size="${size}" ${extra}>${xml(s)}</text>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}">
   <defs>
     <linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0.38" stop-color="${background}" stop-opacity="0"/>
       <stop offset="0.72" stop-color="${background}" stop-opacity="0.75"/><stop offset="1" stop-color="${background}" stop-opacity="0.95"/></linearGradient>
     <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${background}" stop-opacity="0.55"/>
       <stop offset="0.22" stop-color="${background}" stop-opacity="0"/></linearGradient>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${size * 0.05}"/></filter>
   </defs>
   <rect width="${W}" height="${H}" fill="url(#t)"/><rect width="${W}" height="${H}" fill="url(#b)"/>
   ${logo}
   ${t(hasLogo ? 190 : 80, 318, 600, 30, `letter-spacing="5" fill="${ink}" fill-opacity="0.9"`, cfg.community.toUpperCase())}
   <rect x="80" y="${kicker - 64}" width="72" height="8" fill="${red}"/>
   ${t(80, kicker, 600, 36, `letter-spacing="8" fill="${yellow}"`, cfg.coverKicker)}
+  ${/* Soft glow in the title's own color sits behind the sharp title — reads better against a
+      busy photo than a harsh black edge, without needing to know the photo's colors up front. */ ""}
+  ${lines.map((l, i) => t(74, firstBase + i * lead, 800, size, `fill="${ink}" filter="url(#glow)" opacity="0.6"`, l)).join("\n  ")}
   ${lines.map((l, i) => t(74, firstBase + i * lead, 800, size, `fill="${ink}"`, l)).join("\n  ")}
+  ${scheduleBlock(t, ink)}
   ${t(80, 1790, 600, 30, `letter-spacing="6" fill="${ink}" fill-opacity="0.6"`, cfg.coverFooter.replace("{n}", clipCount))}
 </svg>`;
-  return new Resvg(svg, { font: { fontFiles: [cfg.font, cfg.fontSecondary], loadSystemFonts: false,
+  return new Resvg(svg, { font: { fontFiles: [cfg.font, cfg.fontSecondary, cfg.fontEndCard], loadSystemFonts: false,
     defaultFontFamily: cfg.fontFamily } }).render().asPng();
 }
 
@@ -471,34 +603,43 @@ function editorialOverlay(title, clipCount) {
   <defs>
     <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${background}" stop-opacity="0.6"/>
       <stop offset="0.25" stop-color="${background}" stop-opacity="0"/></linearGradient>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${size * 0.05}"/></filter>
   </defs>
   <rect width="${W}" height="${H}" fill="url(#t)"/>
   ${logo}
   ${t(hasLogo ? 190 : 80, 318, 600, 30, `letter-spacing="5" fill="${ink}" fill-opacity="0.9"`, cfg.community.toUpperCase())}
   <rect x="80" y="372" width="72" height="8" fill="${red}"/>
   ${t(80, 460, 600, 36, `letter-spacing="8" fill="${yellow}"`, cfg.coverKicker)}
+  ${/* Same glow-behind-sharp-title treatment as coverOverlay() — see the comment there. */ ""}
+  ${lines.map((l, i) => t(W / 2, firstBase + i * lead, 900, size,
+    `text-anchor="middle" letter-spacing="-2" fill="${ink}" filter="url(#glow)" opacity="0.6"`, l, cfg.fontDisplayFamily)).join("\n  ")}
   ${lines.map((l, i) => t(W / 2, firstBase + i * lead, 900, size,
     `text-anchor="middle" letter-spacing="-2" fill="${ink}" stroke="${background}" stroke-width="${Math.round(size * 0.045)}" paint-order="stroke"`,
     l, cfg.fontDisplayFamily)).join("\n  ")}
+  ${scheduleBlock(t, ink)}
   ${t(80, 1790, 600, 30, `letter-spacing="6" fill="${ink}" fill-opacity="0.6"`, cfg.coverFooter.replace("{n}", clipCount))}
 </svg>`;
-  return new Resvg(svg, { font: { fontFiles: [cfg.font, cfg.fontSecondary, cfg.fontDisplay], loadSystemFonts: false,
+  return new Resvg(svg, { font: { fontFiles: [cfg.font, cfg.fontSecondary, cfg.fontDisplay, cfg.fontEndCard], loadSystemFonts: false,
     defaultFontFamily: cfg.fontFamily } }).render().asPng();
 }
 
 // cover: { clip (index), second, title } from analyze(). When cfg.cutoutEffect is on, the
 // player is cut out of the frame and placed in front of a big centered title (editorialOverlay);
-// any failure (model error, etc.) falls back to the classic bottom-left title layout.
+// any failure (model error, a too-blurry frame, or a mask that looks like a failed
+// segmentation) falls back to the classic bottom-left title layout — a cutout silhouette makes
+// blur and edge artifacts more visible, not less, so it's not worth risking on a shaky frame.
 async function saveCover(clips, cover, outFile) {
   const c = clips[cover.clip];
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-cover-"));
-  const at = (await sharpestNear(c, cover.second)).toFixed(2);
+  const { t: atNum, blur } = await sharpestNear(c, cover.second);
+  const at = atNum.toFixed(2);
 
   let cut = null;
-  if (cfg.cutoutEffect) {
+  if (cfg.cutoutEffect && (blur === null || blur < 0.45)) {
     const frame = path.join(work, "frame.png");
     await ff("ffmpeg", ["-v", "error", "-y", "-ss", at, "-i", c.file, "-frames:v", "1", "-vf", FILL, frame]);
-    cut = await cutout(frame, path.join(work, "cutout.png"), "medium");
+    const attempt = await cutout(frame, path.join(work, "cutout.png"), "medium");
+    cut = attempt && (await maskCoverageOk(attempt)) ? attempt : null;
   }
   const overlay = path.join(work, "overlay.png");
   fs.writeFileSync(overlay, (cut ? editorialOverlay : coverOverlay)(cover.title, clips.length));
@@ -510,33 +651,15 @@ async function saveCover(clips, cover, outFile) {
   fs.rmSync(work, { recursive: true, force: true });
 }
 
-// Radial glow + medallion rings behind the end-card logo (see VISUAL-GUIDELINE.md, end card):
-// a designed badge moment instead of a flat background, so the splash makes the logo the hero
-// rather than a small mark next to text. Static (the logo itself does the animating).
+// Backdrop behind the end-card logo (see VISUAL-GUIDELINE.md, end card). A stacked-echo version
+// (fainter repeats of the logo radiating outward) was tried and dropped — it read as a dizzying
+// "vertigo" effect rather than motion. Flat is the safer default; a future version can revisit a
+// single, subtle treatment if one is wanted, but it should be one deliberate layer, not a ripple.
 function endGlowPng() {
-  const { red, yellow, background } = Object.fromEntries(
+  const { background } = Object.fromEntries(
     Object.entries(cfg.colors).map(([k, v]) => [k, v.replace(/^0x/, "#")]));
-  const cx = W / 2, cy = END_LOGO_CY;
-  const ticks = [45, 135, 225, 315].map((deg) => {
-    const rad = (deg * Math.PI) / 180, r1 = 372, r2 = 408;
-    const x1 = cx + r1 * Math.cos(rad), y1 = cy + r1 * Math.sin(rad);
-    const x2 = cx + r2 * Math.cos(rad), y2 = cy + r2 * Math.sin(rad);
-    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" ` +
-      `stroke="${yellow}" stroke-width="4" stroke-opacity="0.5" stroke-linecap="round"/>`;
-  }).join("\n  ");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
-  <defs>
-    <radialGradient id="glow" cx="${cx}" cy="${cy}" r="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="${red}" stop-opacity="0.35"/>
-      <stop offset="45%" stop-color="${yellow}" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="${background}" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
   <rect width="${W}" height="${H}" fill="${background}"/>
-  <circle cx="${cx}" cy="${cy}" r="480" fill="url(#glow)"/>
-  <circle cx="${cx}" cy="${cy}" r="312" fill="none" stroke="${yellow}" stroke-width="3" stroke-opacity="0.45"/>
-  <circle cx="${cx}" cy="${cy}" r="360" fill="none" stroke="${red}" stroke-width="2" stroke-opacity="0.3"/>
-  ${ticks}
 </svg>`;
   return new Resvg(svg).render().asPng();
 }
@@ -554,32 +677,83 @@ function logoPng(work) {
   return out;
 }
 
+// Exact rendered pixel width of one line at a given font/size, via a throwaway ffmpeg pass
+// (cropdetect on white-on-black text) — a per-character estimate undershot at least once in
+// practice (a 14-character hook line ran off the canvas), so this measures instead of guessing.
+async function measureTextWidth(line, fontFile, size, work) {
+  const f = path.join(work, `measure-${Math.random().toString(36).slice(2)}.txt`);
+  fs.writeFileSync(f, line);
+  try {
+    const log = await ff("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=black:s=${W}x200`,
+      "-vf", `drawtext=fontfile=${fontFile}:textfile=${f}:expansion=none:fontsize=${size}:fontcolor=white:x=10:y=10,cropdetect=24:2:0`,
+      "-frames:v", "2", "-f", "null", "-"]);
+    const m = [...log.matchAll(/crop=(\d+):/g)];
+    return m.length ? Math.max(0, Number(m[m.length - 1][1]) - 10) : 0;
+  } finally {
+    fs.rmSync(f, { force: true });
+  }
+}
+
+// Shrinks from `max` down to `floor` until every line measures within `maxWidth` at this font.
+async function fitTextSize(lines, fontFile, max, maxWidth, work, floor = 40) {
+  for (let size = max; size > floor; size -= 6) {
+    const widths = await Promise.all(lines.map((l) => measureTextWidth(l, fontFile, size, work)));
+    if (Math.max(...widths) <= maxWidth) return size;
+  }
+  return floor;
+}
+
+// A true soft glow — ffmpeg's drawtext has no blur of its own, so a tinted hard outline is the
+// closest it gets on its own. This renders the text on an otherwise-transparent source instead,
+// splits it into a sharp copy and a copy to blur, and returns both pad names so the caller can
+// overlay glow-then-sharp onto any backdrop (overlayGlowText does exactly that). Pushed onto `g`.
+function pushGlowLayer(g, label, fontFile, textFile, size, y, color, durSec, extra = "") {
+  g.push(
+    `color=c=black@0.0:s=${W}x${H}:r=30:d=${durSec},format=rgba,` +
+      `drawtext=fontfile=${fontFile}:textfile=${textFile}:expansion=none:fontcolor=${color}:fontsize=${size}` +
+      `:line_spacing=6:x=(w-text_w)/2:y=${y}${extra}[${label}0]`,
+    `[${label}0]split=2[${label}s][${label}g0]`,
+    `[${label}g0]gblur=sigma=${Math.max(6, Math.round(size * 0.09))}[${label}g]`,
+  );
+  return { sharp: `${label}s`, glow: `${label}g` };
+}
+
+function overlayGlowText(g, bgPad, layer, outPad) {
+  g.push(
+    `[${bgPad}][${layer.glow}]overlay=format=auto[${outPad}_g]`,
+    `[${outPad}_g][${layer.sharp}]overlay=format=auto[${outPad}]`,
+  );
+}
+
 // clips: output of plan() → one video. Returns the expected duration.
-async function render(clips, hook, outFile) {
+async function render(clips, hook, outFile, bottomLines = []) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "bb-"));
   // Font and text files live in the work folder so the ffmpeg filters can use relative names
   // (Windows paths with "C:" would need escaping inside a filter).
   fs.copyFileSync(cfg.font, path.join(work, "font.ttf"));
   fs.copyFileSync(cfg.fontDisplay, path.join(work, "fontDisplay.ttf"));
   fs.copyFileSync(cfg.fontJersey, path.join(work, "fontJersey.ttf"));
+  fs.copyFileSync(cfg.fontEndCard, path.join(work, "fontEndCard.ttf"));
+  fs.copyFileSync(cfg.fontBottomText, path.join(work, "fontBottomText.ttf"));
   fs.writeFileSync(path.join(work, "hook.txt"), hook);
   fs.writeFileSync(path.join(work, "end1.txt"), cfg.endCardTitle);
-  // The next session is optional: leave "nextSession" empty in config.json to hide it.
-  fs.writeFileSync(path.join(work, "end2.txt"), [cfg.nextSession, cfg.endCardSubtitle].filter(Boolean).join("\n"));
+  // A general join CTA, not the next session's schedule (that's for caption 3 only) — a fixed
+  // schedule on the end card goes stale once that session passes.
+  fs.writeFileSync(path.join(work, "end2.txt"), cfg.endCardSubtitle);
   fs.writeFileSync(path.join(work, "replay.txt"), cfg.replayLabel);
   const { background, text: ink, red, blue, yellow } = cfg.colors;
-  // Text without a box: outline + soft shadow keeps it readable on any footage.
   // Everything sits below the top 15% and above the bottom 20% (covered by Instagram's UI).
-  // No text_align=C: the bundled ffmpeg (@ffmpeg-installer) predates that drawtext option.
-  // x=(w-text_w)/2 still centers the block; a shorter second line just isn't individually
-  // re-centered within it.
-  const text = (f, size, y, extra = "") =>
-    `drawtext=fontfile=font.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
-    `:line_spacing=10:borderw=5:bordercolor=black@0.85:shadowy=6:shadowcolor=black@0.5:x=(w-text_w)/2:y=${y}${extra}`;
-  // Same as text(), but the big poster font used for the "text behind the player" intro.
-  const posterText = (f, size, y) =>
-    `drawtext=fontfile=fontDisplay.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
-    `:line_spacing=6:borderw=8:bordercolor=black@0.85:shadowy=8:shadowcolor=black@0.6:x=(w-text_w)/2:y=${y}`;
+  // Hook/poster text uses pushGlowLayer/overlayGlowText (a true soft glow) instead of a plain
+  // drawtext call — see those for why. cleanText (end card, bottom info line) stays simple: a
+  // designed, controlled graphic background doesn't need glow or legibility armor.
+  const cleanText = (f, size, y, extra = "") =>
+    `drawtext=fontfile=fontEndCard.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
+    `:line_spacing=10:x=(w-text_w)/2:y=${y}${extra}`;
+  // Bottom info line: a clean grotesque (Inter) in quote marks, Off-White-poster style —
+  // deliberately a different, plainer face than the end card's Designer.
+  const bottomText = (f, size, y, extra = "") =>
+    `drawtext=fontfile=fontBottomText.ttf:textfile=${f}:expansion=none:fontcolor=${ink}:fontsize=${size}` +
+    `:line_spacing=10:x=(w-text_w)/2:y=${y}${extra}`;
   const bar = (color, y, extra = "") => `drawbox=x=(iw-160)/2:y=${y}:w=160:h=12:color=${color}:t=fill${extra}`;
   const flash = "fade=t=in:d=0.15:color=white"; // short white flash at the start of a cut
   const logo = logoPng(work);
@@ -588,6 +762,42 @@ async function render(clips, hook, outFile) {
   // seconds frame by frame so the hook text can sit behind them. Falls back to the plain
   // hook-over-footage opening below on any failure (slow model, no suitable frame, etc.).
   const intro = await prepareIntroCutout(clips[0], work);
+  // Sized to the actual hook content (measured, not estimated — a per-character guess
+  // undershot at least once in practice) so it can never run off the 1080px-wide canvas.
+  const hookLines = hook.split("\n").map((l) => l.trim()).filter(Boolean);
+  const posterSize = await fitTextSize(hookLines, cfg.fontDisplay, 170, 950, work);
+  const classicHookSize = await fitTextSize(hookLines, cfg.font, 120, 950, work);
+  const hookColor = intro ? await pickHookColor(clips[0], intro.introSec) : ink;
+  // Same idea for the end-card text, measured against its own font.
+  const end1Size = await fitTextSize([cfg.endCardTitle], cfg.fontEndCard, 100, 900, work);
+  const end2Size = await fitTextSize([cfg.endCardSubtitle], cfg.fontEndCard, 54, 900, work);
+  // Optional bottom-center text (venue, date...) shown through the clips, not the end card
+  // (which already has its own venue/time line) — see main()'s "bottom text" question. Quoted,
+  // all-caps: the Off-White-poster look this was modeled on.
+  const bottomQuoted = bottomLines.map((l) => `“${l.toUpperCase()}”`);
+  if (bottomLines.length) fs.writeFileSync(path.join(work, "bottomtext.txt"), bottomQuoted.join("\n"));
+  const bottomSize = bottomLines.length ? await fitTextSize(bottomQuoted, cfg.fontBottomText, 44, 900, work) : 0;
+
+  // Toon effect: cfg.toonCount body clips (never the hook, never the one with the replay —
+  // that stays plain footage) briefly "go anime" in their last cfg.toonDuration seconds.
+  // clipIndex -> { dir, sec }, only for the clips where it actually succeeded.
+  // Picked by timeline position, not randomly: a random pick tended to land near the end of the
+  // video (nothing stopped it from landing in the last clip); cfg.toonPosition (default 0.15,
+  // i.e. ~15% in) is where it should actually show up, so the eligible clip whose own start
+  // time is closest to that point in the timeline wins.
+  const approxTotal = END_SEC + clips.reduce((s, c) => s + c.take + (c.rep ? c.rep * 2 : 0), 0);
+  const toonTargetT = approxTotal * (cfg.toonPosition ?? 0.15);
+  const clipStarts = []; // clipStarts[i] = that clip's start time in the final video
+  for (let i = 0, t = 0; i < clips.length; i++) { clipStarts[i] = t; t += clips[i].take + (clips[i].rep ? clips[i].rep * 2 : 0); }
+  const toonEligible = clips.map((c, i) => i).slice(1).filter((i) => !clips[i].rep);
+  const toonPicks = toonEligible
+    .sort((a, b) => Math.abs(clipStarts[a] - toonTargetT) - Math.abs(clipStarts[b] - toonTargetT))
+    .slice(0, Math.max(0, cfg.toonCount));
+  const toonResults = new Map();
+  for (const i of toonPicks) {
+    const result = await prepareToon(clips[i], work);
+    if (result) toonResults.set(i, result);
+  }
 
   const g = [];
   let segs = "", n = 0, total = END_SEC;
@@ -600,17 +810,34 @@ async function render(clips, hook, outFile) {
       : `anullsrc=r=44100:cl=stereo,atrim=duration=${c.take}`;
     if (intro) {
       const { introSec } = intro, restSec = c.take - introSec, introIdx = clips.length;
+      // Higher up than the classic hook (h*0.18): most of the action after the center-crop
+      // tends to sit mid-to-lower frame, so this is less likely to land on the player.
+      const textY = "h*0.28";
+      // cutoutTextLayer: "behind" (default) draws the text first, player cutout on top of it —
+      // the look this was built for. "front" draws the text last, on top of everything, so a
+      // messy cutout mask never costs legibility (no occlusion risk either way).
+      const front = cfg.cutoutTextLayer === "front";
       // split=3: base0 feeds forrep0 (replay source) plus two more copies — baseIntro and
       // baseRest each get used by exactly one downstream filter below (a link can only be
       // consumed once; reusing the same pad label twice is a filtergraph error).
       g.push(
         `[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=3[baseIntro][baseRest][forrep0]`,
         `${audio0},asplit=3[aintro][arest0][arsrc0]`,
-        // Intro: darker, blurred backdrop behind the big poster text, player cutout on top.
-        `[baseIntro]trim=start=0:end=${introSec.toFixed(3)},setpts=PTS-STARTPTS,` +
-          `boxblur=14:2,eq=contrast=1.05:brightness=-0.22:saturation=0.7,${posterText("hook.txt", 170, "h*0.4")}[texti]`,
+        // Intro backdrop: darkened only, no blur, so the rest of the frame stays sharp.
+        `[baseIntro]trim=start=0:end=${introSec.toFixed(3)},setpts=PTS-STARTPTS,${INTRO_BG_GRADE}[bgi]`,
         `[${introIdx}:v]format=rgba[cuti]`,
-        `[texti][cuti]overlay=format=auto,fps=30[v0a]`,
+      );
+      const introLayer = pushGlowLayer(g, "introtxt", "fontDisplay.ttf", "hook.txt", posterSize, textY, hookColor, introSec.toFixed(3));
+      if (front) {
+        // front: cutout composited first, glowing text drawn last on top of everything.
+        g.push(`[bgi][cuti]overlay=format=auto,fps=30[v0pre]`);
+        overlayGlowText(g, "v0pre", introLayer, "v0a");
+      } else {
+        // behind: glowing text composited onto the backdrop first, cutout on top of that.
+        overlayGlowText(g, "bgi", introLayer, "bgitext");
+        g.push(`[bgitext][cuti]overlay=format=auto,fps=30[v0a]`);
+      }
+      g.push(
         `[aintro]atrim=duration=${introSec.toFixed(3)},asetpts=PTS-STARTPTS[a0a]`,
         `[baseRest]trim=start=${introSec.toFixed(3)}:end=${c.take.toFixed(3)},setpts=PTS-STARTPTS,fps=30[v0b]`,
         `[arest0]atrim=start=${introSec.toFixed(3)}:duration=${restSec.toFixed(3)},asetpts=PTS-STARTPTS[a0b]`,
@@ -619,9 +846,12 @@ async function render(clips, hook, outFile) {
       n += 2;
     } else {
       g.push(`[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base0][forrep0]`);
-      // Hook: red accent bar + text fading in over 0.25 s, shown for 3 seconds.
-      const hookText = `,${bar(red, "ih*0.18-36", ":enable='lt(t,3)'")},${text("hook.txt", 120, "h*0.18", ":alpha='min(1,t/0.25)':enable='lt(t,3)'")}`;
-      g.push(`[base0]fps=30${hookText}[v0]`, `${audio0},asplit=2[a0][arsrc0]`);
+      // Hook: red accent bar + glowing text fading in over 0.25 s, shown for 3 seconds.
+      const hookLayer = pushGlowLayer(g, "hook0", "font.ttf", "hook.txt", classicHookSize, "h*0.18", ink,
+        c.take.toFixed(3), ":alpha='min(1,t/0.25)':enable='lt(t,3)'");
+      g.push(`[base0]fps=30,${bar(red, "ih*0.18-36", ":enable='lt(t,3)'")}[base0bar]`);
+      overlayGlowText(g, "base0bar", hookLayer, "v0");
+      g.push(`${audio0},asplit=2[a0][arsrc0]`);
       segs += `[v0][a0]`;
       n++;
     }
@@ -643,7 +873,9 @@ async function render(clips, hook, outFile) {
     }
   }
 
-  // ---- clips 1+: unchanged (no hook, no cutout) ----
+  // ---- clips 1+: no hook/cutout, but may carry the toon effect ----
+  const toonBase = clips.length + (intro ? 1 : 0);
+  const toonInputIdx = new Map([...toonResults.keys()].map((i, k) => [i, toonBase + k]));
   clips.slice(1).forEach((c, idx) => {
     const i = idx + 1;
     const { rep } = c;
@@ -654,13 +886,32 @@ async function render(clips, hook, outFile) {
     // smooth slow-mo (not choppy 15 fps).
     // ponytail: static center crop. Horizontal footage keeps only ~1/3 of the pitch width,
     // action near the edges can fall out of frame. Upgrade: a crop that follows the ball.
-    g.push(
-      `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
-      `[base${i}]fps=30,${flash}[v${i}]`,
-      `${audio},asplit=2[a${i}][arsrc${i}]`,
-    );
-    segs += `[v${i}][a${i}]`;
-    n++;
+    const toon = toonResults.get(i);
+    if (toon) {
+      const normalSec = c.take - toon.sec, toonIdx = toonInputIdx.get(i);
+      g.push(
+        // Only split=2: the toon window doesn't need a copy of the original footage at all —
+        // it's replaced entirely by the external stylized PNG sequence below.
+        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
+        `${audio},asplit=3[anorm${i}][atoon${i}][arsrc${i}]`,
+        `[base${i}]trim=start=0:end=${normalSec.toFixed(3)},setpts=PTS-STARTPTS,fps=30,${flash}[v${i}a]`,
+        `[anorm${i}]atrim=duration=${normalSec.toFixed(3)},asetpts=PTS-STARTPTS[a${i}a]`,
+        // The toon PNG sequence replaces the footage for this window; another flash marks the
+        // cut into the stylized look, same as any other cut.
+        `[${toonIdx}:v]format=yuv420p,fps=30,${flash}[v${i}b]`,
+        `[atoon${i}]atrim=start=${normalSec.toFixed(3)}:duration=${toon.sec.toFixed(3)},asetpts=PTS-STARTPTS[a${i}b]`,
+      );
+      segs += `[v${i}a][a${i}a][v${i}b][a${i}b]`;
+      n += 2;
+    } else {
+      g.push(
+        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
+        `[base${i}]fps=30,${flash}[v${i}]`,
+        `${audio},asplit=2[a${i}][arsrc${i}]`,
+      );
+      segs += `[v${i}][a${i}]`;
+      n++;
+    }
     total += c.take;
     if (rep > 0) {
       // Replay: 1.2× zoom, white flash, small yellow "REPLAY" tag with black text.
@@ -681,7 +932,7 @@ async function render(clips, hook, outFile) {
   // Logo: small and slightly transparent in the top right during clips. On the end card it's
   // the hero: big (560px) and fades in over the first 0.35s against a radial glow + medallion-
   // ring backdrop (endGlowPng) instead of a flat background.
-  const L = clips.length + (intro ? 1 : 0);
+  const L = toonBase + toonResults.size;
   const G = L + 1; // endglow.png, only present alongside the logo
   if (logo) g.push(
     // loop turns the single still frame into a real stream so fade() below can actually
@@ -704,18 +955,24 @@ async function render(clips, hook, outFile) {
       ? `[endbg][lgbig]overlay=x='(W-w)/2':y='${END_LOGO_CY}-h/2':format=auto:shortest=1,format=yuv420p,`
       : `color=c=${background}:s=${W}x${H}:d=${END_SEC}:r=30,format=yuv420p,`) +
       `${flash},` +
-      `${text("end1.txt", 100, `${END_LOGO_CY + 440}`, ":alpha='if(lt(t,0.4),0,min(1,(t-0.4)/0.3))'")},` +
+      `${cleanText("end1.txt", end1Size, `${END_LOGO_CY + 440}`, ":alpha='if(lt(t,0.4),0,min(1,(t-0.4)/0.3))'")},` +
       `${bar(blue, `${END_LOGO_CY + 550}`)},` +
-      `${text("end2.txt", 54, `${END_LOGO_CY + 590}`, ":alpha='if(lt(t,0.5),0,min(1,(t-0.5)/0.3))'")}[end]`,
+      `${cleanText("end2.txt", end2Size, `${END_LOGO_CY + 590}`, ":alpha='if(lt(t,0.5),0,min(1,(t-0.5)/0.3))'")}[end]`,
     `anullsrc=r=44100:cl=stereo,atrim=duration=${END_SEC}[ae]`,
     `${segs}[end][ae]concat=n=${n + 1}:v=1:a=1[cv][a]`,
-    logo ? `[cv][wm]overlay=W-w-40:40:enable='lt(t,${(total - END_SEC).toFixed(2)})'[v]` : `[cv]null[v]`,
+    logo ? `[cv][wm]overlay=W-w-40:40:enable='lt(t,${(total - END_SEC).toFixed(2)})'[cv2]` : `[cv]null[cv2]`,
+    // Optional bottom-center info line(s) through the clips; off during the end card, which
+    // already has its own venue/time line (cleanText("end2.txt", ...) above).
+    bottomLines.length
+      ? `[cv2]${bottomText("bottomtext.txt", bottomSize, "h*0.87", `:enable='lt(t,${(total - END_SEC).toFixed(2)})'`)}[v]`
+      : `[cv2]null[v]`,
   );
 
   await ff("ffmpeg", ["-v", "error", "-y",
     // -ss/-t before -i: each input only uses its `take` seconds around the moment.
     ...clips.flatMap((c) => ["-ss", c.start.toFixed(3), "-t", c.take.toFixed(3), "-i", path.resolve(c.file)]),
     ...(intro ? ["-framerate", "30", "-i", path.join(intro.dir, "f%04d.png")] : []),
+    ...[...toonResults.values()].flatMap((t) => ["-framerate", "30", "-i", path.join(t.dir, "f%04d.png")]),
     ...(logo ? ["-i", logo, "-i", path.join(work, "endglow.png")] : []),
     "-filter_complex", g.join(";"), "-map", "[v]", "-map", "[a]",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "128k",
@@ -773,9 +1030,9 @@ async function ask(question) {
   return (value ?? "").trim();
 }
 
-async function main(link, countArg, secArg, modeArg, notesArg) {
+async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
   const folderId = link?.match(/\/folders\/([\w-]{20,})/)?.[1];
-  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes]');
+  if (!folderId) throw new Error('Usage: node edit.mjs "<Google Drive folder link>" [count] [seconds] [model 1-3] [notes] [bottom text]');
   if (!process.env.DEEPSEEK_API_KEY) throw new Error("DEEPSEEK_API_KEY is not set.");
 
   const videos = await listVideos(folderId);
@@ -791,6 +1048,17 @@ async function main(link, countArg, secArg, modeArg, notesArg) {
   if (!(target >= minSec)) throw new Error(`${count} videos need at least ${minSec} seconds.`);
   const mode = await askMode(count * framesPerClip(count), modeArg);
   const notes = (notesArg ?? await ask("Catatan untuk AI? (opsional, Enter untuk lewati) ")).trim();
+  // Optional small text block (venue, date...) shown bottom-center through the clips (not the
+  // end card, which already has its own). bottomTextArg (CLI use) is "|"-separated lines.
+  let bottomLines;
+  if (bottomTextArg !== undefined) {
+    bottomLines = bottomTextArg ? bottomTextArg.split("|").map((l) => l.trim()).filter(Boolean) : [];
+  } else {
+    const n = Number((await ask("Teks tambahan di bagian bawah video? Berapa baris? (opsional, Enter = 0) ")).trim() || 0);
+    if (!Number.isInteger(n) || n < 0) throw new Error("Jumlah baris teks tambahan harus angka 0 atau lebih.");
+    bottomLines = [];
+    for (let i = 0; i < n; i++) bottomLines.push((await ask(`  Baris ${i + 1}: `)).trim());
+  }
   rl?.close();
 
   console.log(`${random ? "🎲 Randomly picked" : "📋 Using"}:\n${picked.map((f) => `   - ${f.name}`).join("\n")}`);
@@ -827,12 +1095,16 @@ async function main(link, countArg, secArg, modeArg, notesArg) {
   const outVideo = path.join(cfg.outputDir, `${base}.mp4`);
   const outText = path.join(cfg.outputDir, `${base}.txt`);
   const outCover = path.join(cfg.outputDir, `${base}-cover.jpg`);
-  const total = await render(clips, copy.hook, outVideo);
+  const total = await render(clips, copy.hook, outVideo, bottomLines);
 
   step(4);
   await saveCover(clips, copy.cover, outCover);
   const options = copy.captions.map((c, i) => `=== OPTION ${i + 1} ===\n${c}\n\n${cfg.hashtags}`).join("\n\n");
-  fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
+  const music = copy.music
+    ? `\n\nMUSIC (add in the Instagram/TikTok app, search in its own audio picker — a specific ` +
+      `song isn't suggested here since trending audio changes too fast to guess reliably):\n${copy.music}`
+    : "";
+  fs.writeFileSync(outText, `TEXT ON VIDEO:\n${copy.hook}\n\nCOVER TITLE:\n${copy.cover.title}\n\n${options}\n\nAI model: ${mode.label} (DeepSeek cost ${usdText(copy.usd)})${notes ? `\n\nNotes given: ${notes}` : ""}${music}\n\nClips used:\n${picked.map((f) => `- ${f.name}`).join("\n")}\n`);
   fs.rmSync(work, { recursive: true, force: true });
 
   console.log(`\n✔ Done in ${fmtDuration(Date.now() - runStart)} (video is ${fmt(total)}s). ` +
@@ -871,7 +1143,7 @@ async function selfTest() {
       assert.ok(c.start >= 0 && c.start + c.take <= c.dur + 1e-9, "the trim must stay inside the clip");
       assert.ok(c.moment >= c.start && c.moment <= c.start + c.take, "the moment must be inside the trim");
     }
-    const expected = await render(clips, "GOL APA INI\nBARUSAN?!", out);
+    const expected = await render(clips, "GOL APA INI\nBARUSAN?!", out, ["Bestindo Sports Center", "4 Oktober 2026"]);
     const got = await probe(out);
     const meta = JSON.parse(await ff("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets",
       "-show_entries", "stream=width,height,nb_read_packets", "-of", "json", out])).streams[0];
@@ -883,7 +1155,7 @@ async function selfTest() {
     assert.ok(Math.abs(frames - target * 30) <= 5, `${frames} frames, expected about ${target * 30} (steady 30 fps)`);
     console.log(`Test ${target}s: ${meta.width}x${meta.height}, ${got.dur.toFixed(1)}s, ${frames} frames ✓`);
   }
-  const t = await sharpestNear(raw[0], 9);
+  const { t } = await sharpestNear(raw[0], 9);
   assert.ok(t >= 8.25 - 1e-9 && t <= 9.75, `sharpest frame ${t}s should be within ±0.75s of 9s`);
   cfg.logo = "./logo.svg"; // the real logo, so the cover layout can be checked by eye
   await saveCover(raw, { clip: 0, second: 9, title: "SABTU\nPENUH GOL" }, cover);
@@ -895,7 +1167,7 @@ async function selfTest() {
 
 try {
   if (process.argv[2] === "--test") await selfTest();
-  else await main(...process.argv.slice(2, 7));
+  else await main(...process.argv.slice(2, 8));
 } catch (e) {
   rl?.close();
   console.error(`✖ ${e.message}`);
