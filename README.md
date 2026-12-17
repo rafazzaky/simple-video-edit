@@ -8,7 +8,7 @@ You give it a Drive folder link, answer a few questions, and get:
 
 | File | What it is |
 | --- | --- |
-| `highlights-<time>.mp4` | Vertical 9:16 video (1080×1920, 30 fps) |
+| `highlights-<time>.mp4` | Vertical 9:16 video (1080×1920, 30 fps, libx264 `-preset slow -crf 18` — tuned for quality over encode speed since Instagram/TikTok re-compress it again on upload) |
 | `highlights-<time>-cover.jpg` | Designed cover image to pick as the Reels cover |
 | `highlights-<time>.txt` | Hook text, cover title, 3 caption options with hashtags, music mood/keyword suggestions for Instagram and TikTok, AI model used and its cost, clips used |
 

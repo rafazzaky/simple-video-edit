@@ -975,8 +975,11 @@ async function render(clips, hook, outFile, bottomLines = []) {
     ...[...toonResults.values()].flatMap((t) => ["-framerate", "30", "-i", path.join(t.dir, "f%04d.png")]),
     ...(logo ? ["-i", logo, "-i", path.join(work, "endglow.png")] : []),
     "-filter_complex", g.join(";"), "-map", "[v]", "-map", "[a]",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "128k",
-    "-movflags", "+faststart", path.resolve(outFile)], work);
+    // slow + crf 18 over veryfast/20: the render itself is short (15-20s of footage), so the
+    // extra encode time is negligible next to the cutout/toon passes, but it noticeably reduces
+    // artifacts from Instagram/TikTok's own re-compression on upload.
+    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", path.resolve(outFile)], work);
   fs.rmSync(work, { recursive: true, force: true });
   return total;
 }
