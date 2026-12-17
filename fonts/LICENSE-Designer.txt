@@ -1,0 +1,10 @@
+Designer (Designer.otf)
+Author: Artyway (yehor-lisnyi)
+Source: https://www.dafont.com/designer-2.font
+License: Free for personal use only (per dafont.com listing).
+Commercial use requires a separate license from the author
+(see https://creativemarket.com/artyway/291542409-New-Designer-Font).
+
+Used here for The Blessed Ballers' unmonetized community Reels, which falls
+within personal/non-commercial use. If this project is reused somewhere
+that needs a commercial license, replace this font first.

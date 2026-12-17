@@ -10,6 +10,8 @@
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@ffprobe-installer/ffprobe": "^2.1.2",
     "@imgly/background-removal-node": "^1.4.5",
-    "@resvg/resvg-js": "^2.6.2"
+    "@resvg/resvg-js": "^2.6.2",
+    "onnxruntime-node": "^1.17.3",
+    "sharp": "^0.35.6"
   }
 }
