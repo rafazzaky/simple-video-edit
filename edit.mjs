@@ -16,9 +16,9 @@
 //   node edit.mjs --test
 //       Checks the video pipeline with synthetic clips (no Google Drive, no DeepSeek).
 //
-// Style follows VISUAL-GUIDELINE.md: full vertical 9:16 (center crop), punchier colors, outlined
-// hook text with a red accent bar, white flash on every cut, each clip trimmed around its key
-// moment, one slow-mo replay for the best moment, corner logo, black end card with big logo.
+// Style follows VISUAL-GUIDELINE.md: full vertical 9:16 (center crop), punchier colors, glowing
+// hook text, white flash on every cut, each clip trimmed around its key moment, corner logo,
+// black end card with big logo.
 // DeepSeek looks at frames from every clip to find the key moments, then writes the captions.
 // Logo: put logo.svg (or .png) in this folder, matching "logo" in config.json.
 // Needs: npm install and the DEEPSEEK_API_KEY environment variable. ffmpeg/ffprobe need no
@@ -315,23 +315,17 @@ async function analyze(clips, frames, mode, adminNotes) {
 
 // Split the target duration across clips in proportion to their moment score (score 5 gets 3×
 // the share of score 1). Each clip is trimmed to `take` seconds around its moment (70% before,
-// 30% after). Only the best clip (highest score, at least 3) gets a replay: `rep` seconds around
-// the moment at half speed (costs rep × 2 seconds), capped at 40% of its share
-// (rep ≤ share/5 and ≤ replaySeconds) and skipped when shorter than 1 second.
+// 30% after).
 // ponytail: a clip shorter than its share is used whole and the leftover is not redistributed,
 // so the total can end up slightly under the target.
 function plan(clips, target) {
   const weight = (c) => 1 + c.score;
   const sum = clips.reduce((s, c) => s + weight(c), 0);
-  const best = clips.reduce((b, c, i) => (c.score > clips[b].score ? i : b), 0);
-  return clips.map((c, i) => {
+  return clips.map((c) => {
     const share = (target - END_SEC) * weight(c) / sum;
-    const maxRep = i === best && c.score >= 3 ? Math.min(cfg.replaySeconds, share / 5) : 0;
-    const take = Math.min(c.dur, share - (maxRep >= 1 ? maxRep * 2 : 0));
-    const rep = maxRep >= 1 ? Math.min(maxRep, take) : 0;
+    const take = Math.min(c.dur, share);
     const start = clamp(c.moment - take * 0.7, 0, c.dur - take);
-    const repFrom = clamp(c.moment - start - rep * 0.6, 0, take - rep);
-    return { ...c, take, rep, start, repFrom };
+    return { ...c, take, start };
   });
 }
 
@@ -413,6 +407,19 @@ async function maskCoverageOk(file) {
   } catch {
     return true; // can't tell: don't block the cover on a measurement failure
   }
+}
+
+// A directional (horizontal) motion-blur backdrop for the cover, behind the sharp player
+// cutout — the look referenced from the community's own match-poster designs. ffmpeg has no
+// motion-blur filter of its own, and its `convolution` filter caps out at 7x7 (too short a
+// streak to read as motion at 1080px wide), so this uses sharp's arbitrary-size convolve kernel:
+// a `taps`-wide horizontal box kernel smears the image along one axis. sharp requires both
+// kernel dimensions to be at least 3, so height is 3 rather than 1 — a touch of vertical
+// softening too, but negligible next to a 21px-wide horizontal streak.
+async function motionBlurFrame(file, outFile, taps = 21, rows = 3) {
+  await sharp(file)
+    .convolve({ width: taps, height: rows, kernel: Array(taps * rows).fill(1), scale: taps * rows })
+    .toFile(outFile);
 }
 
 // Cuts the player out of every frame of the first `min(3, clip.take)` seconds of the opening
@@ -634,9 +641,9 @@ async function saveCover(clips, cover, outFile) {
   const { t: atNum, blur } = await sharpestNear(c, cover.second);
   const at = atNum.toFixed(2);
 
-  let cut = null;
+  let cut = null, frame = null;
   if (cfg.cutoutEffect && (blur === null || blur < 0.45)) {
-    const frame = path.join(work, "frame.png");
+    frame = path.join(work, "frame.png");
     await ff("ffmpeg", ["-v", "error", "-y", "-ss", at, "-i", c.file, "-frames:v", "1", "-vf", FILL, frame]);
     const attempt = await cutout(frame, path.join(work, "cutout.png"), "medium");
     cut = attempt && (await maskCoverageOk(attempt)) ? attempt : null;
@@ -644,10 +651,23 @@ async function saveCover(clips, cover, outFile) {
   const overlay = path.join(work, "overlay.png");
   fs.writeFileSync(overlay, (cut ? editorialOverlay : coverOverlay)(cover.title, clips.length));
 
-  const filter = `[0:v]${FILL},eq=contrast=1.06:saturation=0.88:brightness=-0.02,vignette=PI/6[bg];[bg][1:v]overlay` +
-    (cut ? "[bgtext];[bgtext][2:v]overlay" : "");
-  await ff("ffmpeg", ["-v", "error", "-y", "-ss", at, "-i", c.file, "-i", overlay, ...(cut ? ["-i", cut] : []),
-    "-frames:v", "1", "-filter_complex", filter, "-q:v", "2", path.resolve(outFile)]);
+  let filter, inputs;
+  if (cut) {
+    // Backdrop: the same frame the cutout came from, motion-blurred — the look referenced from
+    // the community's own match-poster designs (one sharp subject over a blurred, grainy
+    // background), not the plain vignette treatment below. Grain goes over the whole composite
+    // (subject and text included), not just the backdrop — a uniform film-grain overlay, same as
+    // the reference posters.
+    const blurred = path.join(work, "blurred.png");
+    await motionBlurFrame(frame, blurred);
+    filter = `[0:v]eq=contrast=1.06:saturation=0.82:brightness=-0.04,vignette=PI/6[bg];` +
+      `[bg][1:v]overlay[bgtext];[bgtext][2:v]overlay,noise=alls=10:allf=t+u`;
+    inputs = ["-i", blurred, "-i", overlay, "-i", cut];
+  } else {
+    filter = `[0:v]${FILL},eq=contrast=1.06:saturation=0.88:brightness=-0.02,vignette=PI/6[bg];[bg][1:v]overlay`;
+    inputs = ["-ss", at, "-i", c.file, "-i", overlay];
+  }
+  await ff("ffmpeg", ["-v", "error", "-y", ...inputs, "-frames:v", "1", "-filter_complex", filter, "-q:v", "2", path.resolve(outFile)]);
   fs.rmSync(work, { recursive: true, force: true });
 }
 
@@ -717,12 +737,30 @@ async function fitTextSize(lines, fontFile, max, maxWidth, work, floor = 40) {
 // one line at any legible size: wraps it across more lines (splitting on word boundaries, evenly
 // by word count) instead of shrinking it down to an illegibly tiny single line. Tries 1 line
 // first, so short strings behave exactly like fitTextSize and are never wrapped unnecessarily.
+// Splits are packed greedily by character count (a cheap proxy for pixel width within one font)
+// toward `n` roughly-even lines, rather than by raw word count — an even word count can still
+// land a long word right at the break and leave one line far wider than the other.
+function greedySplit(words, n) {
+  const target = words.reduce((s, w) => s + w.length + 1, 0) / n;
+  const lines = [];
+  let cur = [], curLen = 0;
+  for (const w of words) {
+    if (cur.length && curLen + w.length + 1 > target && lines.length < n - 1) {
+      lines.push(cur.join(" "));
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(w);
+    curLen += w.length + 1;
+  }
+  if (cur.length) lines.push(cur.join(" "));
+  return lines;
+}
+
 async function wrapAndFitText(text, fontFile, max, maxWidth, work, floor = 36, maxLines = 3) {
   const words = text.split(/\s+/).filter(Boolean);
   for (let n = 1; n <= maxLines; n++) {
-    const perLine = Math.ceil(words.length / n);
-    const lines = [];
-    for (let i = 0; i < words.length; i += perLine) lines.push(words.slice(i, i + perLine).join(" "));
+    const lines = greedySplit(words, n);
     const size = await fitTextSize(lines, fontFile, max, maxWidth, work, floor);
     const widths = await Promise.all(lines.map((l) => measureTextWidth(l, fontFile, size, work)));
     if (Math.max(...widths) <= maxWidth || n === maxLines) return { lines, size };
@@ -758,13 +796,11 @@ async function render(clips, hook, outFile, bottomLines = []) {
   // (Windows paths with "C:" would need escaping inside a filter).
   fs.copyFileSync(cfg.font, path.join(work, "font.ttf"));
   fs.copyFileSync(cfg.fontDisplay, path.join(work, "fontDisplay.ttf"));
-  fs.copyFileSync(cfg.fontJersey, path.join(work, "fontJersey.ttf"));
   fs.copyFileSync(cfg.fontEndCard, path.join(work, "fontEndCard.ttf"));
   fs.copyFileSync(cfg.fontBottomText, path.join(work, "fontBottomText.ttf"));
   fs.writeFileSync(path.join(work, "hook.txt"), hook);
   fs.writeFileSync(path.join(work, "end1.txt"), cfg.endCardTitle);
-  fs.writeFileSync(path.join(work, "replay.txt"), cfg.replayLabel);
-  const { background, text: ink, red, blue, yellow } = cfg.colors;
+  const { background, text: ink, blue } = cfg.colors;
   // Everything sits below the top 15% and above the bottom 20% (covered by Instagram's UI).
   // Hook/poster text uses pushGlowLayer/overlayGlowText (a true soft glow) instead of a plain
   // drawtext call — see those for why. cleanText (end card, bottom info line) stays simple: a
@@ -818,18 +854,17 @@ async function render(clips, hook, outFile, bottomLines = []) {
   const bottomSize = bottomLines.length ? await fitTextSize(bottomUpper, "fontBottomText.ttf", 44, 900, work) : 0;
   const bottomPitch = Math.round(bottomSize * 1.3);
 
-  // Toon effect: cfg.toonCount body clips (never the hook, never the one with the replay —
-  // that stays plain footage) briefly "go anime" in their last cfg.toonDuration seconds.
-  // clipIndex -> { dir, sec }, only for the clips where it actually succeeded.
-  // Picked by timeline position, not randomly: a random pick tended to land near the end of the
-  // video (nothing stopped it from landing in the last clip); cfg.toonPosition (default 0.15,
-  // i.e. ~15% in) is where it should actually show up, so the eligible clip whose own start
-  // time is closest to that point in the timeline wins.
-  const approxTotal = END_SEC + clips.reduce((s, c) => s + c.take + (c.rep ? c.rep * 2 : 0), 0);
+  // Toon effect: cfg.toonCount body clips (never the hook) briefly "go anime" in their last
+  // cfg.toonDuration seconds. clipIndex -> { dir, sec }, only for the clips where it actually
+  // succeeded. Picked by timeline position, not randomly: a random pick tended to land near the
+  // end of the video (nothing stopped it from landing in the last clip); cfg.toonPosition
+  // (default 0.15, i.e. ~15% in) is where it should actually show up, so the eligible clip whose
+  // own start time is closest to that point in the timeline wins.
+  const approxTotal = END_SEC + clips.reduce((s, c) => s + c.take, 0);
   const toonTargetT = approxTotal * (cfg.toonPosition ?? 0.15);
   const clipStarts = []; // clipStarts[i] = that clip's start time in the final video
-  for (let i = 0, t = 0; i < clips.length; i++) { clipStarts[i] = t; t += clips[i].take + (clips[i].rep ? clips[i].rep * 2 : 0); }
-  const toonEligible = clips.map((c, i) => i).slice(1).filter((i) => !clips[i].rep);
+  for (let i = 0, t = 0; i < clips.length; i++) { clipStarts[i] = t; t += clips[i].take; }
+  const toonEligible = clips.map((c, i) => i).slice(1);
   const toonPicks = toonEligible
     .sort((a, b) => Math.abs(clipStarts[a] - toonTargetT) - Math.abs(clipStarts[b] - toonTargetT))
     .slice(0, Math.max(0, cfg.toonCount));
@@ -857,12 +892,11 @@ async function render(clips, hook, outFile, bottomLines = []) {
       // the look this was built for. "front" draws the text last, on top of everything, so a
       // messy cutout mask never costs legibility (no occlusion risk either way).
       const front = cfg.cutoutTextLayer === "front";
-      // split=3: base0 feeds forrep0 (replay source) plus two more copies — baseIntro and
-      // baseRest each get used by exactly one downstream filter below (a link can only be
-      // consumed once; reusing the same pad label twice is a filtergraph error).
+      // split=2: baseIntro and baseRest each get used by exactly one downstream filter below (a
+      // link can only be consumed once; reusing the same pad label twice is a filtergraph error).
       g.push(
-        `[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=3[baseIntro][baseRest][forrep0]`,
-        `${audio0},asplit=3[aintro][arest0][arsrc0]`,
+        `[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[baseIntro][baseRest]`,
+        `${audio0},asplit=2[aintro][arest0]`,
         // Intro backdrop: darkened only, no blur, so the rest of the frame stays sharp.
         `[baseIntro]trim=start=0:end=${introSec.toFixed(3)},setpts=PTS-STARTPTS,${INTRO_BG_GRADE}[bgi]`,
         `[${introIdx}:v]format=rgba[cuti]`,
@@ -885,32 +919,16 @@ async function render(clips, hook, outFile, bottomLines = []) {
       segs += `[v0a][a0a][v0b][a0b]`;
       n += 2;
     } else {
-      g.push(`[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base0][forrep0]`);
-      // Hook: red accent bar + glowing text fading in over 0.25 s, shown for 3 seconds.
+      g.push(`[0:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,fps=30[base0]`);
+      // Hook: glowing text fading in over 0.25 s, shown for 3 seconds.
       const hookLayer = pushGlowLayer(g, "hook0", "font.ttf", "hook.txt", classicHookSize, "h*0.18", ink,
         c.take.toFixed(3), ":alpha='min(1,t/0.25)':enable='lt(t,3)'");
-      g.push(`[base0]fps=30,${bar(red, "ih*0.18-36", ":enable='lt(t,3)'")}[base0bar]`);
-      overlayGlowText(g, "base0bar", hookLayer, "v0");
-      g.push(`${audio0},asplit=2[a0][arsrc0]`);
+      overlayGlowText(g, "base0", hookLayer, "v0");
+      g.push(`${audio0}[a0]`);
       segs += `[v0][a0]`;
       n++;
     }
     total += c.take;
-
-    if (c.rep > 0) {
-      // Replay: 1.2× zoom, white flash, small yellow "REPLAY" tag with black text.
-      const from = c.repFrom.toFixed(2), dur = c.rep.toFixed(2);
-      g.push(`[forrep0]trim=start=${from}:duration=${dur},setpts=2*(PTS-STARTPTS),fps=30,` +
-          `crop=iw/1.2:ih/1.2,scale=${W}:${H},setsar=1,${flash},` +
-          `drawtext=fontfile=fontJersey.ttf:textfile=replay.txt:expansion=none:fontcolor=${background}:fontsize=48` +
-          `:box=1:boxcolor=${yellow}:boxborderw=14:x=(w-text_w)/2:y=h*0.17[rv0]`,
-        `[arsrc0]atrim=start=${from}:duration=${dur},asetpts=PTS-STARTPTS,atempo=0.5[ra0]`);
-      segs += `[rv0][ra0]`;
-      n++;
-      total += c.rep * 2;
-    } else {
-      g.push(`[forrep0]nullsink`, `[arsrc0]anullsink`);
-    }
   }
 
   // ---- clips 1+: no hook/cutout, but may carry the toon effect ----
@@ -918,23 +936,18 @@ async function render(clips, hook, outFile, bottomLines = []) {
   const toonInputIdx = new Map([...toonResults.keys()].map((i, k) => [i, toonBase + k]));
   clips.slice(1).forEach((c, idx) => {
     const i = idx + 1;
-    const { rep } = c;
     const audio = c.hasAudio
       ? `[${i}:a]aresample=44100,aformat=channel_layouts=stereo`
       : `anullsrc=r=44100:cl=stereo,atrim=duration=${c.take}`;
-    // fps=30 is applied only after the replay is slowed down, so 60 fps phone clips give
-    // smooth slow-mo (not choppy 15 fps).
     // ponytail: static center crop. Horizontal footage keeps only ~1/3 of the pitch width,
     // action near the edges can fall out of frame. Upgrade: a crop that follows the ball.
     const toon = toonResults.get(i);
     if (toon) {
       const normalSec = c.take - toon.sec, toonIdx = toonInputIdx.get(i);
       g.push(
-        // Only split=2: the toon window doesn't need a copy of the original footage at all —
-        // it's replaced entirely by the external stylized PNG sequence below.
-        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
-        `${audio},asplit=3[anorm${i}][atoon${i}][arsrc${i}]`,
-        `[base${i}]trim=start=0:end=${normalSec.toFixed(3)},setpts=PTS-STARTPTS,fps=30,${flash}[v${i}a]`,
+        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,fps=30[base${i}]`,
+        `${audio},asplit=2[anorm${i}][atoon${i}]`,
+        `[base${i}]trim=start=0:end=${normalSec.toFixed(3)},setpts=PTS-STARTPTS,${flash}[v${i}a]`,
         `[anorm${i}]atrim=duration=${normalSec.toFixed(3)},asetpts=PTS-STARTPTS[a${i}a]`,
         // The toon PNG sequence replaces the footage for this window; another flash marks the
         // cut into the stylized look, same as any other cut.
@@ -945,28 +958,13 @@ async function render(clips, hook, outFile, bottomLines = []) {
       n += 2;
     } else {
       g.push(
-        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,split=2[base${i}][forrep${i}]`,
-        `[base${i}]fps=30,${flash}[v${i}]`,
-        `${audio},asplit=2[a${i}][arsrc${i}]`,
+        `[${i}:v]setpts=PTS-STARTPTS,${FILL},${GRADE},format=yuv420p,fps=30,${flash}[v${i}]`,
+        `${audio}[a${i}]`,
       );
       segs += `[v${i}][a${i}]`;
       n++;
     }
     total += c.take;
-    if (rep > 0) {
-      // Replay: 1.2× zoom, white flash, small yellow "REPLAY" tag with black text.
-      const from = c.repFrom.toFixed(2), dur = rep.toFixed(2);
-      g.push(`[forrep${i}]trim=start=${from}:duration=${dur},setpts=2*(PTS-STARTPTS),fps=30,` +
-          `crop=iw/1.2:ih/1.2,scale=${W}:${H},setsar=1,${flash},` +
-          `drawtext=fontfile=fontJersey.ttf:textfile=replay.txt:expansion=none:fontcolor=${background}:fontsize=48` +
-          `:box=1:boxcolor=${yellow}:boxborderw=14:x=(w-text_w)/2:y=h*0.17[rv${i}]`,
-        `[arsrc${i}]atrim=start=${from}:duration=${dur},asetpts=PTS-STARTPTS,atempo=0.5[ra${i}]`);
-      segs += `[rv${i}][ra${i}]`;
-      n++;
-      total += rep * 2;
-    } else {
-      g.push(`[forrep${i}]nullsink`, `[arsrc${i}]anullsink`);
-    }
   });
 
   // Logo: small and slightly transparent in the top right during clips. On the end card it's
@@ -1129,8 +1127,7 @@ async function main(link, countArg, secArg, modeArg, notesArg, bottomTextArg) {
   const clips = plan(raw, target);
   const fmt = (s) => s.toFixed(1);
   for (const [i, c] of clips.entries()) {
-    console.log(`  ⏱ Clip ${i + 1}: ${fmt(c.start)}s–${fmt(c.start + c.take)}s (moment at ${fmt(c.moment)}s, score ${c.score}/5)` +
-      (c.rep ? ` + ${fmt(c.rep * 2)}s slow-mo replay` : ""));
+    console.log(`  ⏱ Clip ${i + 1}: ${fmt(c.start)}s–${fmt(c.start + c.take)}s (moment at ${fmt(c.moment)}s, score ${c.score}/5)`);
   }
 
   step(3);
@@ -1169,22 +1166,22 @@ async function selfTest() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bb-test-"));
   const a = path.join(tmp, "a.mp4"), b = path.join(tmp, "b.mp4");
   const out = path.join(tmp, "result.mp4"), cover = path.join(tmp, "cover.jpg");
-  // Clip A: horizontal 60 fps with sound, key moment in the middle (score 5).
+  // Clip A: horizontal 60 fps with sound, key moment in the middle (score 5). Longer than clip B
+  // so its share at a 20s target (~12.75s) never runs into its own duration — without a replay
+  // carving a few seconds back out of its share (removed per feedback), that used to be the only
+  // thing keeping a high-score clip's share under its file length in this synthetic scenario.
   // Clip B: vertical 30 fps without sound, key moment at the end (score 1).
-  await ff("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=12",
-    "-f", "lavfi", "-i", "sine=f=440:d=12", "-shortest", "-c:v", "libx264", "-c:a", "aac", a]);
+  await ff("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=16",
+    "-f", "lavfi", "-i", "sine=f=440:d=16", "-shortest", "-c:v", "libx264", "-c:a", "aac", a]);
   await ff("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=s=720x1280:r=30:d=12", "-c:v", "libx264", b]);
-  const raw = [{ file: a, ...(await probe(a)), moment: 9, score: 5 }, { file: b, ...(await probe(b)), score: 1 }];
+  const raw = [{ file: a, ...(await probe(a)), moment: 8, score: 5 }, { file: b, ...(await probe(b)), score: 1 }];
   raw[1].moment = raw[1].dur;
   // Sample SVG logo, so the SVG → PNG → overlay path gets tested too.
   cfg.logo = path.join(tmp, "logo.svg");
   fs.writeFileSync(cfg.logo, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="#f5c400"/></svg>`);
-  // 8 seconds: no room for a replay. 20 seconds: clip A (the best) gets one, clip B never does.
   for (const target of [8, 20]) {
     const clips = plan(raw, target);
     assert.ok(clips[0].take > clips[1].take, "a higher score must get a longer share");
-    assert.equal(clips[1].rep, 0, "only the best clip gets a replay");
-    if (target === 20) assert.ok(clips[0].rep > 0, "the best clip should get a replay at 20 seconds");
     for (const c of clips) {
       assert.ok(c.start >= 0 && c.start + c.take <= c.dur + 1e-9, "the trim must stay inside the clip");
       assert.ok(c.moment >= c.start && c.moment <= c.start + c.take, "the moment must be inside the trim");
