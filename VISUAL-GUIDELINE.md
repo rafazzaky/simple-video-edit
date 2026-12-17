@@ -89,7 +89,7 @@ We reproduce this with a local background-removal model (no API key, no per-call
 | Where | What happens | Falls back to |
 | --- | --- | --- |
 | Cover | The chosen cover frame is cut out once; the title is drawn big and centered in Archivo Black behind it (`editorialOverlay()`), the cutout placed on top. | Classic bottom-left title cover (`coverOverlay()`) if the cutout fails. |
-| Video opening | The first ~3 seconds of the hook clip are cut out frame by frame (slow — a model run per frame); the hook text is drawn big against a darkened (not blurred) backdrop, higher up than the classic hook (`h*0.28`) to reduce overlap with the player, who moves in front of it. | The plain hook-text-over-footage opening (same as before this feature) on any failure. |
+| Video opening | The first ~3 seconds of the opening clip are cut out frame by frame (slow — a model run per frame); the quote is drawn big against a darkened (not blurred) backdrop, higher up than the classic layout (`h*0.28`) to reduce overlap with the player, who moves in front of it. | The plain quote-over-footage opening (same as before this feature) on any failure. |
 
 Toggle with `"cutoutEffect"` in `config.json`. The video version meaningfully slows down
 rendering (one model run per frame for those 3 seconds) — turn it off if that's not worth the
@@ -139,10 +139,21 @@ failure, same contract as the cutout effect.
 
 ### Typography
 - One condensed bold font, all caps for on-video text.
-- Hook: 2–6 words, max 2 lines of 14 characters, large (120 px ≈ 6% of screen height).
+- Opening quote: a real, sourced football quote, fetched live from Wikiquote and picked
+  interactively before rendering starts (`pickQuoteInteractive()`/`gatherQuoteOptions()` in
+  `edit.mjs`; `"footballQuotes"` in `config.json` is only the fallback if Wikiquote is
+  unreachable) — not AI-written or AI-recalled, so word count and length vary with whatever the
+  quote actually says. Uppercased for display, matching the rest of the on-video text (the
+  generated `.txt` file keeps the natural case, since that's the actual record of what was
+  said/sourced). It wraps across up to 5 lines (`wrapAndFitText`, same mechanism as the end-card
+  CTA, but a quote can run far longer than that CTA ever does) and shrinks to fit rather than
+  being hand-constrained to a word/character limit the way the old AI-written hook was. The
+  player's name sits right below it in smaller text ("- PLAYER NAME"), its own separately-sized
+  `drawtext` layer — optional: a manually-typed opening line can skip it, in which case that
+  layer is left out of the filtergraph entirely rather than drawing an empty "- " line.
 - No black boxes, outlines or bars behind/around text — see the glow bullet below for how it stays readable instead.
 - **A true soft glow, not a black outline, wherever the text's own color is already doing the
-  work of standing out from the scene** (the hook/poster text, the cover title): a black outline
+  work of standing out from the scene** (the quote/poster text, the cover title): a black outline
   reads against anything by brute contrast but looks flat and, at least once in practice, the
   wrong size entirely (see below). `pickHookColor()` already chose a color to suit the footage,
   so glow instead of fighting the scene with black. ffmpeg's `drawtext` has no blur of its own —
@@ -155,7 +166,7 @@ failure, same contract as the cutout effect.
   /`measureTextWidth` render the actual line through a throwaway ffmpeg pass (on a canvas wider
   than the video itself, so an oversized line is measured accurately instead of clipping at the
   same edge the video would) and shrink the size until it truly fits, measuring against the exact
-  font file the real render uses — for the hook/poster text and the end-card text alike.
+  font file the real render uses — for the quote/poster text and the end-card text alike.
 - **Wrap before shrinking to illegible.** A long single-line config value (e.g. the end card's
   join CTA) can run past one line's width at any legible size. `wrapAndFitText` packs it across up
   to 3 lines instead, splitting on word boundaries by character count (a cheap proxy for pixel
@@ -171,7 +182,7 @@ failure, same contract as the cutout effect.
 - Text comes in fast (0.2–0.3 s) and leaves fast. No animation that slows things down.
 - Cuts between clips: hard cut plus a short white flash (≤0.15 s).
 - Logo: small and slightly transparent in the top right corner during clips; the hero of the end card (below).
-- Opening, when `cutoutEffect` is on (section 3b): the player is cut out and placed in front of the hook text instead of the hook text sitting over plain footage.
+- Opening, when `cutoutEffect` is on (section 3b): the player is cut out and placed in front of the quote instead of it sitting over plain footage.
 
 No slow-mo replay: an earlier version zoomed in and slowed down the best-scored moment with a
 "REPLAY" tag, but the moment DeepSeek picks as best isn't always the clearest one on screen —
@@ -181,7 +192,7 @@ as a maybe-wrong highlight.
 ### Structure of a 15–20 second video
 | Part | Length | Content |
 | --- | --- | --- |
-| Opening | 0–3 s | Best clip + hook text |
+| Opening | 0–3 s | Best clip + a real football quote, with the player's name below it |
 | Body | ~10–14 s | 2–4 moments |
 | End card | 3 s | Logo splash (below): title + a general join CTA (`endCardSubtitle`), not a specific schedule — a fixed date on the end card goes stale once that session passes |
 
@@ -202,7 +213,7 @@ text is secondary:
 | --- | --- |
 | Backdrop | Flat (`cfg.colors.background`) — `endGlowPng()`. Two earlier versions were tried and dropped: abstract radial-glow + ring/tick accents (didn't tie back to the logo), then larger/fainter echoes of the logo stacked behind it (read as a dizzying "vertigo" effect rather than motion). Flat is the safer default; revisit with one deliberate layer, not a ripple, if a backdrop is wanted again. |
 | Logo | Hero-sized (560 px, up from 420 px), fades in over the first 0.35 s, then holds — not a static drop-in. (A scale-up zoom was tried too, but a time-varying `scale` broke on the older bundled ffmpeg fallback; fade alone works on both.) |
-| Title / subtitle | **Designer** (dafont, personal-use license — see fonts/LICENSE-Designer.txt — fine for this community's unmonetized Reels), no outline/shadow (the backdrop here is a designed, controlled graphic, not raw footage, so it doesn't need the legibility armor hook/poster text uses) — fades in after the logo (title at 0.4 s, subtitle at 0.5 s), so the sequence reads logo-first, text-second. |
+| Title / subtitle | **Designer** (dafont, personal-use license — see fonts/LICENSE-Designer.txt — fine for this community's unmonetized Reels), no outline/shadow (the backdrop here is a designed, controlled graphic, not raw footage, so it doesn't need the legibility armor the quote/poster text uses) — fades in after the logo (title at 0.4 s, subtitle at 0.5 s), so the sequence reads logo-first, text-second. |
 
 Only drawn when a logo is configured (`cutoutEffect`-style graceful fallback: no logo → the
 plain flat-background end card, unchanged).
@@ -277,7 +288,8 @@ current, and a stale/wrong title would be worse than a mood pointer.
 | `endCardTitle`, `endCardSubtitle` | Fixed on-video text (Indonesian, for the audience) |
 | `footageLook` | `"vivid"` or `"cinematic"` (section 3) |
 | `cutoutEffect` | `true`/`false` — "text behind the player" on the cover and video opening (section 3b) |
-| `cutoutTextLayer` | `"behind"` (default) or `"front"` — where the hook text sits relative to the player cutout in the video opening (section 3b) |
+| `cutoutTextLayer` | `"behind"` (default) or `"front"` — where the quote text sits relative to the player cutout in the video opening (section 3b) |
+| `footballQuotes` | Fallback list of `{ quote, player, source }` for the opening text, used only if the live Wikiquote fetch fails — not AI-generated (section 4, Typography) |
 | `toonEffect`, `toonCount`, `toonDuration`, `toonModel` | The "goes anime" beat (section 3c): on/off, how many body clips, how many seconds each, which ONNX model |
 | `toonPosition` | Where in the timeline (0–1) the "goes anime" beat should land; the eligible clip nearest that point is picked instead of a random one (section 3c) |
 | `fontBottomText`, `fontBottomTextFamily` | Font + family name for the optional bottom-center text block, visible through the whole video body (section 4, Structure) |

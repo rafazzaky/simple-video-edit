@@ -10,16 +10,15 @@ You give it a Drive folder link, answer a few questions, and get:
 | --- | --- |
 | `highlights-<time>.mp4` | Vertical 9:16 video (1080×1920, 30 fps, libx264 `-preset slow -crf 18` — tuned for quality over encode speed since Instagram/TikTok re-compress it again on upload) |
 | `highlights-<time>-cover.jpg` | Designed cover image to pick as the Reels cover |
-| `highlights-<time>.txt` | Hook text, cover title, 3 caption options with hashtags, music mood/keyword suggestions for Instagram and TikTok, AI model used and its cost, clips used |
+| `highlights-<time>.txt` | Opening quote and its source, cover title, 3 caption options with hashtags, music mood/keyword suggestions for Instagram and TikTok, AI model used and its cost, clips used |
 
 ## What the editor does
 
 1. Lists the videos in a public Google Drive folder and picks them: a number at random, a range ("3-7"), or an exact list ("1,3,5") in the order you give.
-2. Sends a few frames of every clip to DeepSeek, which finds the key moment of each clip (goal, save, celebration…), scores it 1–5, picks the best cover frame and writes the hook, cover title and captions in Indonesian.
+2. Sends a few frames of every clip to DeepSeek, which finds the key moment of each clip (goal, save, celebration…), scores it 1–5, picks the best cover frame and writes the cover title and captions in Indonesian.
 3. Cuts every clip around its key moment. Better moments get more time; the total matches the length you asked for.
 4. Edits the video with ffmpeg:
-   - full vertical crop and punchier colors
-   - hook text over the first 3 seconds (glowing in its own color, not a black outline, when it needs to stand out from the footage)
+   - a real football quote over the first 3 seconds, with the player's name in smaller text below it (glowing in its own color, not a black outline, when it needs to stand out from the footage) — see "Opening quote" below
    - short white flash on every cut
    - optionally, a brief clip or two "goes anime" (AnimeGANv2) for a second or so before the cut
    - community logo in the corner
@@ -105,12 +104,18 @@ Final video length in seconds? (Enter = 20) 18
 AI model (DeepSeek prices from https://api-docs.deepseek.com/quick_start/pricing, checked 2026-12-16; now off-peak, half price):
   1. Budget   ≈ $0.0030  deepseek-flash watches and writes, short thinking
   2. Careful  ≈ $0.0051  deepseek-flash thinks longer: more accurate moments and cover frame
-  3. Best     ≈ $0.0173  Careful + deepseek-v4-pro rewrites hook, cover title and captions
+  3. Best     ≈ $0.0173  Careful + deepseek-v4-pro rewrites cover title and captions
 Choose 1-3 (Enter = 2) 3
 Catatan untuk AI? (opsional, Enter untuk lewati) final musim ini, lawan FC Garuda
 Teks tambahan di bagian bawah video? Berapa baris? (opsional, Enter = 0) 2
   Baris 1: Bestindo Sports Center
   Baris 2: 4 Oktober 2026
+
+Mencari quote pesepakbola dari Wikiquote…
+  1. "Playing football is very simple, but playing simple football is the hardest thing there is." — Johan Cruyff
+  2. "A little with the head of Maradona, and a little with the hand of God." — Diego Maradona
+  3. "Sometimes a pinch of sadism is the ingredient that makes victory taste that little bit sweeter." — Andrea Pirlo
+Pilih salah satu (1-3, Enter = 1), ketik "cari lagi" untuk opsi baru, atau ketik kalimat sendiri untuk input manual: 2
 ```
 
 "How many to use?" takes three shapes:
@@ -124,7 +129,8 @@ Teks tambahan di bagian bawah video? Berapa baris? (opsional, Enter = 0) 2
 The notes are free text sent straight to DeepSeek as true facts/instructions for this
 video — team names, context, what to mention or avoid. It never invents facts on its own,
 so anything not visible in the frames (names, the score, the occasion) only ends up in the
-hook/captions if you say so here. Leave it empty to skip.
+captions if you say so here. Leave it empty to skip. It has no effect on the opening quote
+(see "Opening quote" below) — that's picked independently of DeepSeek.
 
 The bottom-text question is optional (Enter = 0 lines, nothing shown). When used, it draws
 your own lines bottom-center, visible through the whole video — not just the end card —
@@ -134,9 +140,10 @@ a venue + date for the next session.
 To skip the questions, pass the answers as arguments:
 
 ```bash
-node edit.mjs "<folder link>" 4 18 3 "final musim ini, lawan FC Garuda" "Bestindo Sports Center|4 Oktober 2026"
-node edit.mjs "<folder link>" 3-7 18 3 "" ""
-node edit.mjs "<folder link>" 1,3,5,8 18 3 "" ""
+node edit.mjs "<folder link>" 4 18 3 "final musim ini, lawan FC Garuda" "Bestindo Sports Center|4 Oktober 2026" ""
+node edit.mjs "<folder link>" 3-7 18 3 "" "" "Some quote|Player Name"
+node edit.mjs "<folder link>" 1,3,5,8 18 3 "" "" ""
+#                             │       │  │  │                            │                                     └ opening quote: "" auto-picks one live, "text|Player" uses that text (player optional, "" to auto-pick)
 #                             │       │  │  │                            └ bottom-text lines, "|"-separated (optional, "" to skip)
 #                             │       │  │  └ notes for DeepSeek (optional, "" to skip)
 #                             │       │  └ model: 1 Budget, 2 Careful, 3 Best
@@ -166,7 +173,7 @@ Only `deepseek-flash` can see images, so it always watches the frames. The three
 | --- | --- | --- |
 | 1 Budget | `deepseek-flash` with short thinking does everything | Quick drafts |
 | 2 Careful (default) | `deepseek-flash` thinks longer | Better key moments and cover frame |
-| 3 Best | Careful, then `deepseek-v4-pro` rewrites the hook, cover title and captions | Best writing |
+| 3 Best | Careful, then `deepseek-v4-pro` rewrites the cover title and captions | Best writing |
 
 Costs are fractions of a US cent per video. The menu estimates each option before you choose:
 input is measured (a frame is about 311 tokens), output is a rough guess. DeepSeek charges
@@ -187,6 +194,7 @@ Everything you're likely to change is in [config.json](config.json):
 | `outputDir` | Where results are saved (default `./ready-to-upload`) |
 | `community`, `voice`, `captionExamples` | Who writes the captions and in which voice. Add captions you like to `captionExamples` to steer the style |
 | `bannedPhrases` | Words the AI must never use |
+| `footballQuotes` | Fallback opening-quote list (`quote`/`player`/`source` each), used only if Wikiquote can't be reached — see "Opening quote" above |
 | `hashtags` | Added under every caption |
 | `nextSession` | Next match schedule, mentioned in caption 3 only (not on the end card). Leave empty (`""`) to hide it |
 | `endCardTitle`, `endCardSubtitle` | Fixed text in the video. `endCardSubtitle` is the end card's join CTA (e.g. "Mau main mini soccer bareng? Silakan WA ke nomor yang ada di bio") — kept general, not a specific schedule, so it doesn't go stale; wraps across lines by itself if it's long |
@@ -200,25 +208,66 @@ Everything you're likely to change is in [config.json](config.json):
 | `fontEndCard`, `fontEndCardFamily` | Font for the end card and the cover's schedule block (Designer by default — free for personal use, see License notes) |
 | `fontBottomText`, `fontBottomTextFamily` | Font for the optional bottom-center text block (Inter by default), kept distinct from the end-card font |
 | `footageLook` | `"vivid"` (bright/punchy) or `"cinematic"` (football-aesthetic-edit grade, default) |
-| `cutoutEffect` | `true`/`false` — cuts the player out of the cover and video opening to put the title behind them instead of over them (see below) |
-| `cutoutTextLayer` | `"behind"` (default) or `"front"` — put the video opening's hook text behind the player cutout, or on top of everything |
+| `cutoutEffect` | `true`/`false` — cuts the player out of the cover and video opening to put the quote behind them instead of over them (see below) |
+| `cutoutTextLayer` | `"behind"` (default) or `"front"` — put the video opening's quote text behind the player cutout, or on top of everything |
 | `toonEffect`, `toonCount`, `toonDuration`, `toonModel` | The "goes anime" beat, see below |
 | `deepseekPrices` | DeepSeek prices for the cost estimate |
+
+### Opening quote
+
+The first 3 seconds show a real football quote — not AI-written or AI-recalled copy — with the
+player's name in smaller text below it (e.g. "- Johan Cruyff"). Before rendering starts, it
+fetches a few live from [Wikiquote](https://en.wikiquote.org) (a random sample of well-known
+players — see `QUOTE_PLAYERS` in `edit.mjs`) and shows them to pick from:
+
+```
+Mencari quote pesepakbola dari Wikiquote…
+  1. "Playing football is very simple, but playing simple football is the hardest thing there is." — Johan Cruyff
+  2. "A little with the head of Maradona, and a little with the hand of God." — Diego Maradona
+  3. "Sometimes a pinch of sadism is the ingredient that makes victory taste that little bit sweeter." — Andrea Pirlo
+Pilih salah satu (1-3, Enter = 1), ketik "cari lagi" untuk opsi baru, atau ketik kalimat sendiri untuk input manual:
+```
+
+- A number picks that option; Enter alone picks the first.
+- `cari lagi` fetches a fresh batch instead (never repeats a player already shown this run).
+- Anything else is used as your own opening line — it then asks for a player name for the
+  small attribution line underneath (optional; leave it empty and no attribution line is shown
+  at all).
+
+No API key needed — Wikiquote's API is public and free. Only a player's own words are pulled
+(never the "quotes about `<player>`" section, which is other people talking about them), and only
+ones Wikiquote itself cites a source for; whatever that source is gets printed in the generated
+`.txt` file next to the quote, so nothing is ever just asserted on faith. If Wikiquote can't be
+reached at all, it falls back to `footballQuotes` in `config.json` — a small backup list, each
+entry `{ "quote": "...", "player": "...", "source": "..." }`, checked against a real source the
+same way. DeepSeek is never involved in picking or writing this text, live or fallback, so
+there's no risk of a misquote or a made-up attribution.
+
+To skip the prompt, pass a 7th argument: `""` auto-picks one live quote with no prompt, or
+`"Some quote|Player Name"` uses that text directly (the player name is optional).
+
+**Always English**, even for a player whose own language isn't — Wikiquote's English-language
+site already gives the English-published/reported version, so this is automatic for live quotes.
+If you add to the `footballQuotes` fallback list yourself, use the quote as it's actually
+published/reported in English (a book's English edition, an English-language interview or wire
+report) rather than translating it fresh, and translate it yourself if the only source you can
+verify is in another language — it should read in English like the rest, not get localized into
+Indonesian the way the old AI-written hook text was.
 
 ### "Text behind the player"
 
 When `cutoutEffect` is on (default), the editor cuts the player out of a frame with a local
 background-removal model (`@imgly/background-removal-node` — no API key, no per-call cost, but
-the first run downloads a model and every run is a bit slower) and puts the title behind them
-instead of over them:
+the first run downloads a model and every run is a bit slower) and puts the title or quote
+behind them instead of over them:
 
 - **Cover:** always attempted; one model run on the chosen cover frame. The backdrop behind the
   cutout is the same frame, horizontally motion-blurred, plus a film-grain pass over the whole
   image — referenced from the community's own match-poster designs.
-- **Video opening:** the first ~3 seconds of the hook clip are cut out frame by frame — noticeably
-  slower to render (a model run per frame) — so the player appears to move in front of the hook
-  text instead of the text sitting over plain footage. The backdrop is darkened but not blurred,
-  and the text sits higher up (less likely to land on the player) than the classic hook. If a
+- **Video opening:** the first ~3 seconds of the opening clip are cut out frame by frame —
+  noticeably slower to render (a model run per frame) — so the player appears to move in front of
+  the quote instead of it sitting over plain footage. The backdrop is darkened but not blurred,
+  and the text sits higher up (less likely to land on the player) than the classic layout. If a
   particular clip's cutout mask comes out messy, set `"cutoutTextLayer": "front"` to draw the
   text on top of everything instead — it stops depending on the cutout for legibility.
 
