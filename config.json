@@ -54,6 +54,16 @@
     "built for scale"
   ],
   "hashtags": "#minisoccer #minsoc #minisoccerjakarta #funfootball #blessedballers",
+  "footballQuotes": [
+    { "quote": "Success is no accident. It is hard work, perseverance, learning, studying, sacrifice and most of all, love of what you are doing.", "player": "Pelé", "source": "Pelé: My Life and the Beautiful Game (Doubleday, 1977, with Robert L. Fish)" },
+    { "quote": "The more difficult the victory, the greater the happiness in winning.", "player": "Pelé", "source": "Pelé: My Life and the Beautiful Game (Doubleday, 1977, with Robert L. Fish)" },
+    { "quote": "Some people believe football is a matter of life and death. I can assure them it is much more serious than that.", "player": "Bill Shankly", "source": "TV interview, later widely reported (e.g. The Sunday Times, 4 Oct 1981)" },
+    { "quote": "Football without fans is nothing.", "player": "Jock Stein", "source": "TV interview, late 1960s; engraved on his statue at Celtic Park" },
+    { "quote": "Playing football is very simple, but playing simple football is the hardest thing there is.", "player": "Johan Cruyff", "source": "Official Johan Cruyff Legacy account (@JohanCruyff on X)" },
+    { "quote": "Talent is useless without hard work.", "player": "Cristiano Ronaldo", "source": "France Football interview, October 2019" },
+    { "quote": "You have to fight to reach your dream. You have to sacrifice and work hard for it.", "player": "Lionel Messi", "source": "Herbalife \"Fight For Your Dreams\" campaign, 2011" },
+    { "quote": "Zlatan does not do auditions.", "player": "Zlatan Ibrahimović", "source": "His response when Arsenal offered him a trial in 2000 (widely reported, e.g. ESPN)" }
+  ],
   "nextSession": "Sabtu, 19 Des · 18.00 · Bestindo Sports Center",
   "footageLook": "cinematic",
   "cutoutEffect": true,
