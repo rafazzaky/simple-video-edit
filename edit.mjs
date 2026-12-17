@@ -684,11 +684,21 @@ async function measureTextWidth(line, fontFile, size, work) {
   const f = path.join(work, `measure-${Math.random().toString(36).slice(2)}.txt`);
   fs.writeFileSync(f, line);
   try {
-    const log = await ff("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=c=black:s=${W}x200`,
-      "-vf", `drawtext=fontfile=${fontFile}:textfile=${f}:expansion=none:fontsize=${size}:fontcolor=white:x=10:y=10,cropdetect=24:2:0`,
-      "-frames:v", "2", "-f", "null", "-"]);
-    const m = [...log.matchAll(/crop=(\d+):/g)];
-    return m.length ? Math.max(0, Number(m[m.length - 1][1]) - 10) : 0;
+    // cropdetect logs its result at the "info" level, and only to stderr — "-v error" (silent)
+    // plus reading .stdout (cropdetect never writes there) meant this always returned 0, which
+    // made fitTextSize treat every line as already narrow enough and return `max` unshrunk. The
+    // crop width it reports is already the ink-only width (no separate offset to subtract).
+    // The measurement canvas is wider than the video (W*3): a canvas the same width as the video
+    // would clip oversized text at that same edge, making it measure as "barely over" instead of
+    // reporting how wide it truly is — which hid just how far a long line (e.g. a user-authored
+    // CTA sentence) was from actually fitting.
+    const { stderr } = await run(BIN.ffmpeg ?? "ffmpeg",
+      ["-v", "info", "-f", "lavfi", "-i", `color=c=black:s=${W * 3}x400`,
+        "-vf", `drawtext=fontfile=${fontFile}:textfile=${f}:expansion=none:fontsize=${size}:fontcolor=white:x=10:y=10,cropdetect=24:2:0`,
+        "-frames:v", "2", "-f", "null", "-"],
+      { cwd: work, maxBuffer: 64 * 1024 * 1024 });
+    const m = [...stderr.matchAll(/crop=(\d+):/g)];
+    return m.length ? Number(m[m.length - 1][1]) : 0;
   } finally {
     fs.rmSync(f, { force: true });
   }
@@ -701,6 +711,22 @@ async function fitTextSize(lines, fontFile, max, maxWidth, work, floor = 40) {
     if (Math.max(...widths) <= maxWidth) return size;
   }
   return floor;
+}
+
+// For a long single string (e.g. a user-authored end-card CTA) that doesn't fit `maxWidth` on
+// one line at any legible size: wraps it across more lines (splitting on word boundaries, evenly
+// by word count) instead of shrinking it down to an illegibly tiny single line. Tries 1 line
+// first, so short strings behave exactly like fitTextSize and are never wrapped unnecessarily.
+async function wrapAndFitText(text, fontFile, max, maxWidth, work, floor = 36, maxLines = 3) {
+  const words = text.split(/\s+/).filter(Boolean);
+  for (let n = 1; n <= maxLines; n++) {
+    const perLine = Math.ceil(words.length / n);
+    const lines = [];
+    for (let i = 0; i < words.length; i += perLine) lines.push(words.slice(i, i + perLine).join(" "));
+    const size = await fitTextSize(lines, fontFile, max, maxWidth, work, floor);
+    const widths = await Promise.all(lines.map((l) => measureTextWidth(l, fontFile, size, work)));
+    if (Math.max(...widths) <= maxWidth || n === maxLines) return { lines, size };
+  }
 }
 
 // A true soft glow — ffmpeg's drawtext has no blur of its own, so a tinted hard outline is the
@@ -737,9 +763,6 @@ async function render(clips, hook, outFile, bottomLines = []) {
   fs.copyFileSync(cfg.fontBottomText, path.join(work, "fontBottomText.ttf"));
   fs.writeFileSync(path.join(work, "hook.txt"), hook);
   fs.writeFileSync(path.join(work, "end1.txt"), cfg.endCardTitle);
-  // A general join CTA, not the next session's schedule (that's for caption 3 only) — a fixed
-  // schedule on the end card goes stale once that session passes.
-  fs.writeFileSync(path.join(work, "end2.txt"), cfg.endCardSubtitle);
   fs.writeFileSync(path.join(work, "replay.txt"), cfg.replayLabel);
   const { background, text: ink, red, blue, yellow } = cfg.colors;
   // Everything sits below the top 15% and above the bottom 20% (covered by Instagram's UI).
@@ -764,19 +787,36 @@ async function render(clips, hook, outFile, bottomLines = []) {
   const intro = await prepareIntroCutout(clips[0], work);
   // Sized to the actual hook content (measured, not estimated — a per-character guess
   // undershot at least once in practice) so it can never run off the 1080px-wide canvas.
+  // Measured against the font files already copied into `work` above (fontDisplay.ttf etc.),
+  // NOT the original cfg.font* paths: measureTextWidth's ffmpeg subprocess runs with cwd=work,
+  // so a repo-relative path like "./fonts/Designer.otf" can't be found there and ffmpeg quietly
+  // substitutes a different font — the measurement would then fit a font nobody actually draws
+  // with, letting the real (and differently-sized) glyphs overflow anyway.
   const hookLines = hook.split("\n").map((l) => l.trim()).filter(Boolean);
-  const posterSize = await fitTextSize(hookLines, cfg.fontDisplay, 170, 950, work);
-  const classicHookSize = await fitTextSize(hookLines, cfg.font, 120, 950, work);
+  const posterSize = await fitTextSize(hookLines, "fontDisplay.ttf", 170, 950, work);
+  const classicHookSize = await fitTextSize(hookLines, "font.ttf", 120, 950, work);
   const hookColor = intro ? await pickHookColor(clips[0], intro.introSec) : ink;
   // Same idea for the end-card text, measured against its own font.
-  const end1Size = await fitTextSize([cfg.endCardTitle], cfg.fontEndCard, 100, 900, work);
-  const end2Size = await fitTextSize([cfg.endCardSubtitle], cfg.fontEndCard, 54, 900, work);
+  const end1Size = await fitTextSize([cfg.endCardTitle], "fontEndCard.ttf", 100, 900, work);
+  // A general join CTA, not the next session's schedule (that's for caption 3 only) — a fixed
+  // schedule on the end card goes stale once that session passes. Wrapped (not just shrunk) if
+  // it's long: a free-text config value like a full CTA sentence can run well past one line's
+  // worth of width even at a small size, and forcing it onto one line anyway made it illegibly
+  // tiny — see wrapAndFitText.
+  const { lines: end2Lines, size: end2Size } =
+    await wrapAndFitText(cfg.endCardSubtitle, "fontEndCard.ttf", 54, 900, work);
+  end2Lines.forEach((l, i) => fs.writeFileSync(path.join(work, `end2_${i}.txt`), l));
+  const end2Pitch = Math.round(end2Size * 1.3);
   // Optional bottom-center text (venue, date...) shown through the clips, not the end card
-  // (which already has its own venue/time line) — see main()'s "bottom text" question. Quoted,
-  // all-caps: the Off-White-poster look this was modeled on.
-  const bottomQuoted = bottomLines.map((l) => `“${l.toUpperCase()}”`);
-  if (bottomLines.length) fs.writeFileSync(path.join(work, "bottomtext.txt"), bottomQuoted.join("\n"));
-  const bottomSize = bottomLines.length ? await fitTextSize(bottomQuoted, cfg.fontBottomText, 44, 900, work) : 0;
+  // (which already has its own venue/time line) — see main()'s "bottom text" question. All-caps,
+  // bold (fontBottomText is Inter Bold): the Off-White-poster look this was modeled on. Each line
+  // gets its own drawtext call so it can be centered independently — a single multi-line
+  // drawtext left-aligns every line to the longest one instead of centering each (no text_align
+  // support on the older bundled-ffmpeg fallback, so this has to be done by hand, not relied on).
+  const bottomUpper = bottomLines.map((l) => l.toUpperCase());
+  bottomUpper.forEach((l, i) => fs.writeFileSync(path.join(work, `bottomtext${i}.txt`), l));
+  const bottomSize = bottomLines.length ? await fitTextSize(bottomUpper, "fontBottomText.ttf", 44, 900, work) : 0;
+  const bottomPitch = Math.round(bottomSize * 1.3);
 
   // Toon effect: cfg.toonCount body clips (never the hook, never the one with the replay —
   // that stays plain footage) briefly "go anime" in their last cfg.toonDuration seconds.
@@ -957,14 +997,17 @@ async function render(clips, hook, outFile, bottomLines = []) {
       `${flash},` +
       `${cleanText("end1.txt", end1Size, `${END_LOGO_CY + 440}`, ":alpha='if(lt(t,0.4),0,min(1,(t-0.4)/0.3))'")},` +
       `${bar(blue, `${END_LOGO_CY + 550}`)},` +
-      `${cleanText("end2.txt", end2Size, `${END_LOGO_CY + 590}`, ":alpha='if(lt(t,0.5),0,min(1,(t-0.5)/0.3))'")}[end]`,
+      // One drawtext per line, each centered independently (see bottomText above for why).
+      `${end2Lines.map((_, i) => cleanText(`end2_${i}.txt`, end2Size, `${END_LOGO_CY + 590}+${i * end2Pitch}`,
+        ":alpha='if(lt(t,0.5),0,min(1,(t-0.5)/0.3))'")).join(",")}[end]`,
     `anullsrc=r=44100:cl=stereo,atrim=duration=${END_SEC}[ae]`,
     `${segs}[end][ae]concat=n=${n + 1}:v=1:a=1[cv][a]`,
     logo ? `[cv][wm]overlay=W-w-40:40:enable='lt(t,${(total - END_SEC).toFixed(2)})'[cv2]` : `[cv]null[cv2]`,
     // Optional bottom-center info line(s) through the clips; off during the end card, which
-    // already has its own venue/time line (cleanText("end2.txt", ...) above).
+    // already has its own CTA line (cleanText("end2_*.txt", ...) above).
     bottomLines.length
-      ? `[cv2]${bottomText("bottomtext.txt", bottomSize, "h*0.87", `:enable='lt(t,${(total - END_SEC).toFixed(2)})'`)}[v]`
+      ? `[cv2]${bottomUpper.map((_, i) => bottomText(`bottomtext${i}.txt`, bottomSize, `h*0.87+${i * bottomPitch}`,
+          `:enable='lt(t,${(total - END_SEC).toFixed(2)})'`)).join(",")}[v]`
       : `[cv2]null[v]`,
   );
 
