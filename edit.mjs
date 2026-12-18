@@ -43,6 +43,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
 
 const run = promisify(execFile);
 // Prefers a full system ffmpeg (newer, has every filter incl. blurdetect) when one is on PATH;
@@ -508,7 +509,8 @@ async function sharpestNear(c, t) {
 // title/hook can sit behind the subject instead of over it, football-aesthetic-edit style.
 // Never throws: on any failure the caller falls back to the plain layout/footage.
 async function removeBg(file, outFile, model) {
-  const blob = await removeBackground(file, { model, output: { format: "image/png" } });
+  // As a file: URL — a bare Windows path ("C:\…") is read as a URL with protocol "c:" and rejected.
+  const blob = await removeBackground(pathToFileURL(path.resolve(file)).href, { model, output: { format: "image/png" } });
   fs.writeFileSync(outFile, Buffer.from(await blob.arrayBuffer()));
   return outFile;
 }
@@ -841,7 +843,8 @@ async function measureTextWidth(line, fontFile, size, work) {
     // CTA sentence) was from actually fitting.
     const { stderr } = await run(BIN.ffmpeg ?? "ffmpeg",
       ["-v", "info", "-f", "lavfi", "-i", `color=c=black:s=${W * 3}x400`,
-        "-vf", `drawtext=fontfile=${fontFile}:textfile=${f}:expansion=none:fontsize=${size}:fontcolor=white:x=10:y=10,cropdetect=24:2:0`,
+        // Bare file name (ffmpeg runs in `work`): a full Windows path's "\" and "C:" break the filter.
+        "-vf", `drawtext=fontfile=${fontFile}:textfile=${path.basename(f)}:expansion=none:fontsize=${size}:fontcolor=white:x=10:y=10,cropdetect=24:2:0`,
         "-frames:v", "2", "-f", "null", "-"],
       { cwd: work, maxBuffer: 64 * 1024 * 1024 });
     const m = [...stderr.matchAll(/crop=(\d+):/g)];
